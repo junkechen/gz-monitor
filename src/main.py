@@ -854,20 +854,26 @@ def main():
                             _login_dialog.hide()
                             print(">>> 创建主窗口...")
                             _main_window = MainWindow(multi_client)
-                            print(">>> 显示主窗口...")
-                            _main_window.show()
-                            print(">>> 主窗口已显示")
+                            if '--tray' in sys.argv:
+                                # 开机自启：登录后直接后台运行，不弹窗
+                                _main_window.hide()
+                            else:
+                                print(">>> 显示主窗口...")
+                                _main_window.show()
+                                print(">>> 主窗口已显示")
 
                             # v5.54：版本变化自动弹出「更新变化介绍」（一次性）
+                            # v5.91：--tray 后台静默启动不弹
                             try:
-                                _main_window._maybe_show_changelog_on_startup()
+                                if '--tray' not in sys.argv:
+                                    _main_window._maybe_show_changelog_on_startup()
                             except Exception as e:
                                 print(f"[WARN] 启动更新介绍检查失败: {e}")
 
                             # 首次启动教学引导：延迟触发，等主窗口布局稳定后展示遮罩
                             try:
                                 from user_data_manager import is_first_run
-                                if is_first_run():
+                                if '--tray' not in sys.argv and is_first_run():
                                     QTimer.singleShot(800, _main_window.start_onboarding)
                             except Exception:
                                 pass
@@ -918,7 +924,11 @@ def main():
         pass  # 没有连接可以忽略
     
     _login_dialog.login_btn.clicked.connect(do_multi_account_login)
-    _login_dialog.show()
+    if '--tray' in sys.argv:
+        # 开机自启：无需人工点登录，自动登录并隐藏到托盘
+        QTimer.singleShot(500, do_multi_account_login)
+    else:
+        _login_dialog.show()
     print(">>> 登录对话框已显示")
 
     sys.exit(app.exec())

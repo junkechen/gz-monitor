@@ -105,7 +105,7 @@ from PyQt5.QtWidgets import (
     QTableWidgetItem, QListWidget, QListWidgetItem, QHeaderView, QGroupBox, QFormLayout, QMessageBox,
     QDateEdit, QTimeEdit, QDateTimeEdit, QFileDialog, QSplitter, QFrame, QScrollArea,
     QDialog, QDialogButtonBox, QSpinBox, QCheckBox, QProgressBar,
-    QMenuBar, QMenu, QSizePolicy
+    QMenuBar, QMenu, QSizePolicy, QSystemTrayIcon, QAction
 )
 from PyQt5.QtCore import Qt, QTimer, QDate, QTime, QDateTime, pyqtSignal, QThread
 from PyQt5.QtGui import QColor, QFont, QIcon, QPixmap, QPainter, QImage
@@ -1823,6 +1823,17 @@ class MainWindow(QMainWindow):
         # 声音类型（默认 beep1）
         self.sound_alarm_type = 'beep1'
 
+        # v5.91：微信推送 + 系统托盘后台监测
+        try:
+            from push_service import PushService
+            self._push_service = PushService()
+        except Exception as e:
+            logger.warning('推送服务初始化失败: %s', e)
+            self._push_service = None
+        self._force_exit = False
+        self._tray = None
+        self._init_tray()
+
         # 未来小时预测数（小时数据预测时向后预测几个小时，默认3小时）
         self.prediction_horizon = 3
 
@@ -3382,6 +3393,13 @@ class MainWindow(QMainWindow):
             self._today_warning_label.setText(f"📊 今日预警次数: {today_count}")
 
         if is_warning:
+            # v5.91：预警自动推送到微信（Pushplus），后台线程、失败不阻断
+            if self._push_service is not None and warnings_detail:
+                try:
+                    self._push_service.push(warnings_detail, max_level)
+                except Exception as e:
+                    logger.warning('预警推送失败: %s', e)
+
             # 根据最高预警等级设置颜色
             if max_level == "红色预警":
                 border_color = "#dc2626"  # 红色
@@ -8844,10 +8862,93 @@ class MainWindow(QMainWindow):
             self._refresh_worker = None
         self._refresh_worker_running = False
 
+    def _init_tray(self):
+        """v5.91：系统托盘——关闭窗口最小化到托盘，右键菜单开关自启/推送。"""
+        try:
+            pix = QPixmap(32, 32)
+            pix.fill(Qt.transparent)
+            painter = QPainter(pix)
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor('#2D9E60'))
+            painter.drawEllipse(2, 2, 28, 28)
+            painter.setBrush(QColor('#E6EDF3'))
+            painter.drawEllipse(12, 12, 8, 8)
+            painter.end()
+
+            self._tray = QSystemTrayIcon(QIcon(pix), self)
+            self._tray.setToolTip('GZ安环监测 · 后台运行中')
+            menu = QMenu()
+            show_action = menu.addAction('显示 / 隐藏主界面')
+            show_action.triggered.connect(self._toggle_window)
+            menu.addSeparator()
+
+            import autostart
+            self._tray_autostart = menu.addAction('开机自启后台监测')
+            self._tray_autostart.setCheckable(True)
+            self._tray_autostart.setChecked(autostart.is_enabled())
+            self._tray_autostart.triggered.connect(self._toggle_autostart)
+
+            from push_service import load_config
+            cfg = load_config()
+            self._tray_push = menu.addAction('预警推送到微信')
+            self._tray_push.setCheckable(True)
+            self._tray_push.setChecked(bool(cfg.get('enabled')))
+            self._tray_push.triggered.connect(self._toggle_push)
+            menu.addSeparator()
+
+            quit_action = menu.addAction('退出程序')
+            quit_action.triggered.connect(self._quit_app)
+            self._tray.setContextMenu(menu)
+            self._tray.activated.connect(self._on_tray_activated)
+            self._tray.show()
+        except Exception as e:
+            logger.warning('系统托盘初始化失败: %s', e)
+            self._tray = None
+
+    def _toggle_window(self):
+        if self.isVisible():
+            self.hide()
+        else:
+            self.show()
+            self.raise_()
+
+    def _on_tray_activated(self, reason):
+        if reason == QSystemTrayIcon.DoubleClick:
+            self._toggle_window()
+
+    def _toggle_autostart(self, checked):
+        import autostart
+        ok = autostart.enable() if checked else autostart.disable()
+        if not ok and self._tray_autostart:
+            self._tray_autostart.setChecked(not checked)
+
+    def _toggle_push(self, checked):
+        try:
+            from push_service import load_config, save_config
+            cfg = load_config()
+            cfg['enabled'] = bool(checked)
+            save_config(cfg)
+        except Exception as e:
+            logger.warning('切换微信推送失败: %s', e)
+
+    def _quit_app(self):
+        self._force_exit = True
+        self.close()
+
     def closeEvent(self, event):
-        """关闭事件"""
+        """关闭事件：有托盘时最小化到后台，托盘菜单可真正退出。"""
         self._stop_pred_workers()
         self.warning_system.stop_alert()
+        if self._tray is not None and self._tray.isVisible() and not self._force_exit:
+            self.hide()
+            self._tray.showMessage(
+                'GZ安环监测', '已最小化到托盘，仍在后台监测预警',
+                QSystemTrayIcon.Information, 3000)
+            event.ignore()
+            return
+        if self._tray is not None:
+            self._tray.hide()
         event.accept()
 
     def _show_warning_history(self):
