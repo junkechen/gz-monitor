@@ -5,6 +5,7 @@ import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 
 import '../core/background_monitor.dart';
 import '../core/constants.dart';
+import '../core/notify_service.dart';
 import '../core/push_service.dart';
 import '../core/warn_config.dart';
 import '../core/warning_engine.dart';
@@ -133,6 +134,29 @@ class _SettingsPageState extends State<SettingsPage> {
                     setState(() => _cfg.soundOn = v);
                     _cfg.save();
                   },
+                ),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: FilledButton.tonalIcon(
+                    icon: const Icon(Icons.volume_up, size: 16),
+                    label: const Text('测试声音报警'),
+                    onPressed: () async {
+                      await NotifyService.showWarnings([
+                        WarningItem(
+                          key: 'soundtest|0|0',
+                          type: WarnType.exceed,
+                          entName: '声音测试',
+                          subid: '0',
+                          subname: '测试排口',
+                          param: '氨氮',
+                          value: '16.0',
+                          detail: '如果你听到提示音，说明声音报警正常',
+                          time: DateTime.now(),
+                        )
+                      ], sound: true);
+                      _toast('测试通知已发出，请听是否有提示音');
+                    },
+                  ),
                 ),
                 const SizedBox(height: 16),
                 _sectionTitle('后台运行', '开启后通知栏常驻服务，退出 APP 仍每分钟监测并报警'),

@@ -25,8 +25,8 @@
 
 | 产物 | 架构 | 体积 | 适用 |
 |---|---|---|---|
-| `dist/GZ_Monitor_Mobile_v1.5.0_arm64-v8a.apk` | arm64-v8a | 18 MB | **推荐**，2017 年后绝大多数手机 |
-| `dist/GZ_Monitor_Mobile_v1.5.0_armeabi-v7a.apk` | armeabi-v7a | 16 MB | 早期 32 位安卓机 |
+| `dist/GZ_Monitor_Mobile_v1.5.1_arm64-v8a.apk` | arm64-v8a | 18 MB | **推荐**，2017 年后绝大多数手机 |
+| `dist/GZ_Monitor_Mobile_v1.5.1_armeabi-v7a.apk` | armeabi-v7a | 16 MB | 早期 32 位安卓机 |
 
 （x86_64 模拟器包仅调试用，未分发。）最低 Android 7.0（API 24）。
 优化手段：① `--split-per-abi` 只打单一架构 native 库；② `--obfuscate --split-debug-info` 混淆 Dart 代码并剥离符号；③ 移除未使用的 cupertino_icons；④ 图标 tree-shaking。相比全 ABI 单包（55.5MB）缩减约 67%。
@@ -51,8 +51,8 @@ robocopy 'D:\xiaolongxia\新建文件夹\20260328112826\mobile' 'D:\GZMobile' /E
 # 2. 构建（ABI 分包 + 混淆）
 cd D:\GZMobile; flutter build apk --release --split-per-abi --obfuscate --split-debug-info=build/app/symbols
 # 3. 拷回产物（两个手机架构）
-copy D:\GZMobile\build\app\outputs\flutter-apk\app-arm64-v8a-release.apk ..\dist\GZ_Monitor_Mobile_v1.5.0_arm64-v8a.apk
-copy D:\GZMobile\build\app\outputs\flutter-apk\app-armeabi-v7a-release.apk ..\dist\GZ_Monitor_Mobile_v1.5.0_armeabi-v7a.apk
+copy D:\GZMobile\build\app\outputs\flutter-apk\app-arm64-v8a-release.apk ..\dist\GZ_Monitor_Mobile_v1.5.1_arm64-v8a.apk
+copy D:\GZMobile\build\app\outputs\flutter-apk\app-armeabi-v7a-release.apk ..\dist\GZ_Monitor_Mobile_v1.5.1_armeabi-v7a.apk
 ```
 
 已做镜像配置：Gradle wrapper 走腾讯镜像（`gradle-wrapper.properties`），Maven 依赖走阿里云镜像（`settings.gradle.kts` / `build.gradle.kts`）。

@@ -5,12 +5,25 @@ GZ安环监测系统 - 预警系统
 """
 
 import os
+import sys
+import logging
 import threading
 import time
 from collections import deque
 from datetime import datetime
 from typing import Dict, Callable, Optional, List, Tuple
 import json
+
+logger = logging.getLogger(__name__)
+
+
+def _alert_sound_path() -> str:
+    """v5.92：随 exe/源码分发的报警 wav 路径。"""
+    if getattr(sys, 'frozen', False):
+        base = getattr(sys, '_MEIPASS', os.path.dirname(sys.executable))
+    else:
+        base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, 'warn_sound.wav')
 
 
 class WarningSystem:
@@ -154,8 +167,26 @@ class WarningSystem:
         self.alert_stop_event.set()
 
     def _play_alert_sound(self, level: str):
-        """循环播放预警音（根据声音类型和预警等级）"""
+        """循环播放预警音（v5.92：优先 wav，Beep 仅兜底）。
+
+        winsound.Beep 在多数 Win10/11 机器上走主板蜂鸣器，调用成功但扬声器无声，
+        是"有预警却没声音"的常见原因。改用 PlaySound 播放 wav 走系统音频设备。
+        """
         import winsound
+
+        wav_path = _alert_sound_path()
+        if os.path.exists(wav_path):
+            try:
+                while self.alert_active and not self.alert_stop_event.is_set():
+                    winsound.PlaySound(
+                        wav_path, winsound.SND_FILENAME | winsound.SND_ASYNC)
+                    if self.alert_stop_event.wait(1.2):  # 可中断等待，≈wav 时长
+                        break
+                winsound.PlaySound(None, winsound.SND_PURGE)
+                self.alert_active = False
+                return
+            except Exception as e:
+                logger.warning('wav 报警播放失败，回退 Beep: %s', e)
 
         stype = self.sound_type
 

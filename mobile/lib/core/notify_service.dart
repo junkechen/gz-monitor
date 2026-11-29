@@ -7,9 +7,10 @@ class NotifyService {
   static final FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
 
-  static const _channelSound = 'gz_warn_sound';
-  static const _channelMute = 'gz_warn_mute';
-  static const _warnNotifId = 9001;
+  // v1.5.1：换渠道 ID，绕开旧版本已创建渠道的声音设置（Android 渠道不可代码改）
+  static const _channelSound = 'gz_warn_sound2';
+  static const _channelMute = 'gz_warn_mute2';
+  static int _lastNotifId = 0;
 
   static Future<void> init() async {
     const settings = InitializationSettings(
@@ -51,10 +52,20 @@ class NotifyService {
         priority: Priority.high,
         playSound: sound,
         enableVibration: sound,
+        // v1.5.1：用随包 wav，避免部分机型系统默认提示音不响
+        sound: sound ? const RawResourceAndroidNotificationSound('warn_sound') : null,
+        onlyAlertOnce: false,
         styleInformation: InboxStyleInformation(lines),
       ),
     );
+    // v1.5.1：固定 id 的通知更新默认不重播提示音；先撤旧通知再用新 id 弹，
+    // 这样每条新预警都会真正响一次（通知栏仍只保留一条）。
+    if (_lastNotifId != 0) {
+      await _plugin.cancel(id: _lastNotifId);
+    }
+    final notifId = 9001 + (DateTime.now().millisecondsSinceEpoch % 100000);
+    _lastNotifId = notifId;
     await _plugin.show(
-        id: _warnNotifId, title: title, body: body, notificationDetails: details);
+        id: notifId, title: title, body: body, notificationDetails: details);
   }
 }
