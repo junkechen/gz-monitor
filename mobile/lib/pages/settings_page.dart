@@ -271,7 +271,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 controller: _tokenC,
                 style: const TextStyle(fontSize: 13),
                 decoration: const InputDecoration(
-                    labelText: 'Pushplus token', hintText: 'pushplus.plus 个人中心获取'),
+                    labelText: 'Pushplus token', hintText: '已预置，无需填写'),
                 onChanged: (v) {
                   _cfg.pushplusToken = v.trim();
                   _cfg.save();

@@ -1,7 +1,8 @@
-// v1.4.0 预警配置层：自定义阈值 / 声音 / 后台监测 / 微信推送
+// v1.5.0 预警配置层：自定义阈值 / 声音 / 后台监测 / 微信推送
 // SharedPreferences 持久化，前台与后台 isolate 共用同一份配置。
 import 'dart:convert';
 
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'constants.dart';
@@ -12,7 +13,7 @@ class WarnConfig {
 
   bool soundOn = true; // 预警通知提示音
   bool backgroundOn = false; // 后台监测（前台服务）
-  bool pushOn = false; // 微信推送总开关
+  bool pushOn = true; // 微信推送总开关（v1.5.0：已预置 token，默认开启）
   String pushChannel = 'pushplus'; // 'pushplus' | 'serverchan'
   String pushplusToken = '';
   String pushplusTopic = ''; // Pushplus 群组码；空=单推给自己
@@ -45,11 +46,32 @@ class WarnConfig {
       }
       cfg.soundOn = prefs.getBool(_kSound) ?? true;
       cfg.backgroundOn = prefs.getBool(_kBackground) ?? false;
-      cfg.pushOn = prefs.getBool(_kPushOn) ?? false;
+      cfg.pushOn = prefs.getBool(_kPushOn) ?? true; // v1.5.0：预置 token 后默认开
       cfg.pushChannel = prefs.getString(_kPushChannel) ?? 'pushplus';
       cfg.pushplusToken = prefs.getString(_kPushplusToken) ?? '';
       cfg.pushplusTopic = prefs.getString(_kPushplusTopic) ?? '';
       cfg.serverchanKey = prefs.getString(_kServerchanKey) ?? '';
+      // v1.5.0：随 APK 预置的凭证兜底（本地文件不进 git）。
+      // 仅在用户没在设置页改过对应字段时启用，避免覆盖用户自行填写的值。
+      if (cfg.pushplusToken.isEmpty || cfg.pushplusTopic.isEmpty ||
+          cfg.pushChannel.isEmpty) {
+        try {
+          final raw = await rootBundle.loadString('assets/push_config.json');
+          final preset = jsonDecode(raw) as Map<String, dynamic>;
+          final t = preset['pushplusToken'] as String?;
+          if (cfg.pushplusToken.isEmpty && t != null && t.trim().isNotEmpty) {
+            cfg.pushplusToken = t.trim();
+          }
+          final tp = preset['pushplusTopic'] as String?;
+          if (cfg.pushplusTopic.isEmpty && tp != null && tp.trim().isNotEmpty) {
+            cfg.pushplusTopic = tp.trim();
+          }
+          final ch = preset['pushChannel'] as String?;
+          if (cfg.pushChannel.isEmpty && ch != null && ch.isNotEmpty) {
+            cfg.pushChannel = ch;
+          }
+        } catch (_) {}
+      }
     } catch (_) {}
     return cfg;
   }

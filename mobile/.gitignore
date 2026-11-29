@@ -43,3 +43,6 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# v1.5.0: preset push token (local only, never commit)
+/assets/push_config.json
