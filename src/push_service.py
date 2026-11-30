@@ -127,6 +127,18 @@ def _post(cfg: dict, title: str, content: str) -> None:
         logger.warning('微信推送异常: %s', e)
 
 
+def _state_path() -> str:
+    """v5.95：推送状态机持久化文件路径（与 push_config.json 同目录）。
+
+    旧版状态仅存内存，exe 每次重启都会把现存预警全部重推一遍；
+    APK 端 lastLevels 本就落盘，此处对齐（重启不重推）。
+    """
+    if getattr(sys, 'frozen', False):
+        return os.path.join(os.path.dirname(sys.executable), 'data', 'push_state.json')
+    base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, 'data', 'push_state.json')
+
+
 _LEVEL_ORDER = {"正常": 0, "黄色预警": 1, "橙色预警": 2, "红色预警": 3}
 
 
@@ -142,7 +154,28 @@ class PushService:
     """
 
     def __init__(self):
-        self._last_levels: Dict[str, int] = {}
+        self._last_levels: Dict[str, int] = self._load_state()
+
+    def _load_state(self) -> Dict[str, int]:
+        try:
+            with open(_state_path(), 'r', encoding='utf-8') as f:
+                d = json.load(f)
+            if isinstance(d, dict):
+                return {str(k): int(v) for k, v in d.items()}
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            logger.warning('读取推送状态失败: %s', e)
+        return {}
+
+    def _save_state(self) -> None:
+        try:
+            p = _state_path()
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, 'w', encoding='utf-8') as f:
+                json.dump(self._last_levels, f, ensure_ascii=False)
+        except Exception as e:
+            logger.warning('保存推送状态失败: %s', e)
 
     @staticmethod
     def _param_key(w: dict) -> str:
@@ -150,8 +183,13 @@ class PushService:
 
     def push(self, warnings: list, max_level: str) -> None:
         cfg = load_config()
-        if not cfg.get('enabled') or not cfg.get('token') or not warnings:
+        if not cfg.get('enabled') or not cfg.get('token'):
             return
+        # v5.95：允许空 warnings——全部恢复正常时也要走状态机发恢复摘要
+        #（旧版直接 return：恢复永远不推，且状态滞留导致下次同级漏推）。
+        if not warnings and not self._last_levels:
+            return
+        old_levels = dict(self._last_levels)
 
         # 聚合本轮每个参数的最高等级（同参数可能同时有超标+同值多条）
         current: Dict[str, tuple] = {}
@@ -185,6 +223,9 @@ class PushService:
         # 更新状态
         for k, (lvl, _) in current.items():
             self._last_levels[k] = lvl
+
+        if self._last_levels != old_levels:
+            self._save_state()   # v5.95：状态落盘，重启不重推
 
         if not rising and not recovered:
             return

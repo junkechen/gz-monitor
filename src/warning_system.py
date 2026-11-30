@@ -48,9 +48,16 @@ class WarningSystem:
         'beep3': '警报（连续音）',
     }
 
+    # v5.95：响铃按等级限定次数（对齐 APK v1.6.0——仅升级时响有限时长，
+    # 不再无限循环到预警全部消失才停）
+    _ALERT_REPEATS = {"黄色预警": 2, "橙色预警": 4, "红色预警": 8}
+
     def __init__(self):
         self.alert_active = False
         self.alert_stop_event = threading.Event()
+        # v5.95：上一次响铃对应的最大等级序号。-1 = 启动后首次评估（静默采纳现状，
+        # 重启不重放，对齐 APK 的状态持久化语义）
+        self._alert_last_order = -1
         self.warning_callback: Optional[Callable] = None
         self.current_warnings = set()       # 实时预警key集合
         self.current_pred_warnings = set()  # 预测预警key集合
@@ -180,7 +187,10 @@ class WarningSystem:
         wav_path = _alert_sound_path()
         if os.path.exists(wav_path):
             try:
-                while self.alert_active and not self.alert_stop_event.is_set():
+                repeats = self._ALERT_REPEATS.get(level, 2)
+                for _ in range(repeats):
+                    if self.alert_stop_event.is_set():
+                        break
                     winsound.PlaySound(
                         wav_path, winsound.SND_FILENAME | winsound.SND_ASYNC)
                     if self.alert_stop_event.wait(1.2):  # 可中断等待，≈wav 时长
@@ -230,10 +240,13 @@ class WarningSystem:
                            (1100, 50), (900, 50), (700, 50), (500, 50)]
                 interval = 0.35
 
-        while self.alert_active and not self.alert_stop_event.is_set():
+        repeats = self._ALERT_REPEATS.get(level, 2)
+        for _ in range(repeats):
+            if self.alert_stop_event.is_set():
+                break
             try:
                 for freq, dur in pattern:
-                    if not self.alert_active or self.alert_stop_event.is_set():
+                    if self.alert_stop_event.is_set():
                         break
                     winsound.Beep(freq, dur)
                 time.sleep(interval)
@@ -653,6 +666,11 @@ class WarningSystem:
         """
         合并实时预警和预测预警，统一计算最高等级并回调通知UI。
         只要有任意一类预警就显示；两类都正常时才清除。
+
+        v5.95 声音对齐 APK v1.6.0：仅「等级升级」响铃（有限时长），
+        同级持续 / 降级 / 恢复全部静默。旧版只要存在任意预警（含轻微黄色、
+        预测预警）就无限循环响铃、直到全部预警消失才停——预警常态存在时
+        声音几乎不停，是桌面端「频繁报警」的主源。
         """
         LEVEL_ORDER = {"正常": 0, "黄色预警": 1, "橙色预警": 2, "红色预警": 3}
 
@@ -665,10 +683,21 @@ class WarningSystem:
                 key=lambda l: LEVEL_ORDER.get(l, 0),
                 default="正常"
             )
-            if not self.alert_active:
-                self.start_alert(max_level)
         else:
             max_level = "正常"
+
+        curr_order = LEVEL_ORDER.get(max_level, 0)
+        if self._alert_last_order < 0:
+            # 启动后首次评估：静默采纳当前预警状态（重启不重放）
+            self._alert_last_order = curr_order
+        elif curr_order > self._alert_last_order:
+            # 新预警 / 等级升级（黄→橙→红）→ 响有限时长
+            self._alert_last_order = curr_order
+            self.stop_alert()          # 上一段有限播放若未结束，先停避免重叠
+            self.start_alert(max_level)
+        elif curr_order < self._alert_last_order:
+            # 降级 / 恢复正常 → 静默（对齐 APK：恢复不响铃）
+            self._alert_last_order = curr_order
             self.stop_alert()
 
         if self.warning_callback:

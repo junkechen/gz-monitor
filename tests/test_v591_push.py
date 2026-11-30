@@ -11,6 +11,17 @@ from push_service import PushService, format_message, load_config, save_config  
 
 
 class TestPushService(unittest.TestCase):
+    def setUp(self):
+        """v5.95：PushService 状态已落盘，测试用临时文件隔离，避免读到真实状态"""
+        import push_service
+        tmp = tempfile.mkdtemp()
+        self._old_state_path = push_service._state_path
+        push_service._state_path = lambda: os.path.join(tmp, 'push_state.json')
+
+    def tearDown(self):
+        import push_service
+        push_service._state_path = self._old_state_path
+
     def test_format_message_title_and_limit(self):
         warnings = [
             {'ent_name': '冠洲股份', 'subname': '总排口', 'param': '氨氮',

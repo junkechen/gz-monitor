@@ -77,6 +77,48 @@ def _get_bl_custom_cfg() -> dict:
         return dict(default)
 
 
+# ── v5.95 纯 openpyxl/csv 表格写出（替代 pandas.to_excel/to_csv）────────────
+# 目的：pandas 仅剩这 3 处导出在用，却让 exe 多背 5.8MB（压缩后）。
+# 改用已在包内的 openpyxl + 标准库 csv 后，spec 可 exclude pandas。
+def _save_table_to_xlsx(file_path, headers, rows, sheet_name='Sheet1'):
+    """把 {列名: 值} 字典列表写为 xlsx（表头第 1 行，数据从第 2 行起）。"""
+    import openpyxl
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = (sheet_name or 'Sheet1')[:31]
+    for ci, h in enumerate(headers, 1):
+        ws.cell(row=1, column=ci, value=h)
+    for ri, r in enumerate(rows, 2):
+        for ci, h in enumerate(headers, 1):
+            v = r.get(h, '')
+            ws.cell(row=ri, column=ci, value=v if v is not None else '')
+    wb.save(file_path)
+
+
+def _save_table_to_csv(file_path, headers, rows):
+    """把 {列名: 值} 字典列表写为 csv（utf-8-sig，Excel 可直接打开）。"""
+    import csv
+    with open(file_path, 'w', newline='', encoding='utf-8-sig') as f:
+        w = csv.writer(f)
+        w.writerow(headers)
+        for r in rows:
+            w.writerow([r.get(h, '') if r.get(h, '') is not None else ''
+                        for h in headers])
+
+
+def _union_headers(dict_rows):
+    """按首次出现顺序合并字典列表的全部键（列对齐语义与 pd.DataFrame 一致）。"""
+    headers = []
+    seen = set()
+    for r in dict_rows:
+        if isinstance(r, dict):
+            for k in r.keys():
+                if k not in seen:
+                    seen.add(k)
+                    headers.append(k)
+    return headers
+
+
 def _save_bl_custom_cfg(cfg: dict) -> None:
     """保存自定义基线配置到磁盘。"""
     try:
@@ -3392,14 +3434,17 @@ class MainWindow(QMainWindow):
         if hasattr(self, '_today_warning_label'):
             self._today_warning_label.setText(f"📊 今日预警次数: {today_count}")
 
-        if is_warning:
-            # v5.91：预警自动推送到微信（Pushplus），后台线程、失败不阻断
-            if self._push_service is not None and warnings_detail:
-                try:
-                    self._push_service.push(warnings_detail, max_level)
-                except Exception as e:
-                    logger.warning('预警推送失败: %s', e)
+        # v5.95：推送无条件调用——全部恢复正常时 warnings_detail 为空，
+        # 由推送状态机把「上轮有、本轮消失」的参数判为恢复并发恢复摘要。
+        # 旧版仅在 is_warning 时调用：恢复永远不推，且状态滞留会让
+        # 下次同级超标漏推（lvl == prev）。推送在后台线程，失败不阻断。
+        if self._push_service is not None:
+            try:
+                self._push_service.push(warnings_detail, max_level)
+            except Exception as e:
+                logger.warning('预警推送失败: %s', e)
 
+        if is_warning:
             # 根据最高预警等级设置颜色
             if max_level == "红色预警":
                 border_color = "#dc2626"  # 红色
@@ -3965,12 +4010,12 @@ class MainWindow(QMainWindow):
                 '说明': r.get('desc', ''),
                 '记录时间': r.get('detected_at', ''),
             } for r in records]
-            import pandas as pd
-            df = pd.DataFrame(rows)
+            # v5.95：纯 openpyxl/csv 写出（去掉 pandas 依赖）
+            headers = list(rows[0].keys()) if rows else []
             if fmt == 'csv':
-                df.to_csv(file_path, index=False, encoding='utf-8-sig')
+                _save_table_to_csv(file_path, headers, rows)
             else:
-                df.to_excel(file_path, index=False, engine='openpyxl')
+                _save_table_to_xlsx(file_path, headers, rows)
             _unmarked = sum(1 for r in records if not r.get('marked'))
             QMessageBox.information(
                 self, "导出成功",
@@ -5503,7 +5548,7 @@ class MainWindow(QMainWindow):
             return
 
         try:
-            import pandas as pd
+            # v5.95：纯 openpyxl 写出（去掉 pandas 依赖），样式逻辑保持不变
             import openpyxl
             from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
             from openpyxl.utils import get_column_letter
@@ -5551,62 +5596,65 @@ class MainWindow(QMainWindow):
                             round(mass, 6) if mass is not None else "")
                 records.append(record)
 
-            df = pd.DataFrame(records)
+            headers = list(records[0].keys()) if records else []
 
-            # 写入 Excel 并美化格式
-            with pd.ExcelWriter(file_path, engine='openpyxl') as writer:
-                df.to_excel(writer, sheet_name=time_type_label[:31], index=False, startrow=2)
-                ws = writer.sheets[time_type_label[:31]]
+            # 写入 Excel 并美化格式（结构：1 行标题、3 行表头、4 行起数据）
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.title = time_type_label[:31]
 
-                # ── 第1行：大标题 ────────────────────────────────────────
-                ws.merge_cells(start_row=1, start_column=1,
-                               end_row=1, end_column=max(1, len(df.columns)))
-                title_cell = ws.cell(row=1, column=1)
-                title_cell.value = (
-                    f"{subname}  {time_type_label}  "
-                    f"{self.start_date.date().toString('yyyy-MM-dd')} ~ "
-                    f"{self.end_date.date().toString('yyyy-MM-dd')}"
-                )
-                title_cell.font      = Font(bold=True, size=13, color="FFFFFF")
-                title_cell.fill      = PatternFill("solid", fgColor="2C3E50")
-                title_cell.alignment = Alignment(horizontal="center", vertical="center")
-                ws.row_dimensions[1].height = 28
+            # ── 第1行：大标题 ────────────────────────────────────────
+            ws.merge_cells(start_row=1, start_column=1,
+                           end_row=1, end_column=max(1, len(headers)))
+            title_cell = ws.cell(row=1, column=1)
+            title_cell.value = (
+                f"{subname}  {time_type_label}  "
+                f"{self.start_date.date().toString('yyyy-MM-dd')} ~ "
+                f"{self.end_date.date().toString('yyyy-MM-dd')}"
+            )
+            title_cell.font      = Font(bold=True, size=13, color="FFFFFF")
+            title_cell.fill      = PatternFill("solid", fgColor="2C3E50")
+            title_cell.alignment = Alignment(horizontal="center", vertical="center")
+            ws.row_dimensions[1].height = 28
 
-                # ── 第3行：表头美化 ─────────────────────────────────────
-                header_fill   = PatternFill("solid", fgColor="3498DB")
-                header_font   = Font(bold=True, color="FFFFFF", size=11)
-                header_align  = Alignment(horizontal="center", vertical="center", wrap_text=True)
-                thin_border   = Border(
-                    left=Side(style='thin'), right=Side(style='thin'),
-                    top=Side(style='thin'),  bottom=Side(style='thin')
-                )
-                for col_idx, col_name in enumerate(df.columns, 1):
-                    cell = ws.cell(row=3, column=col_idx)
-                    cell.font      = header_font
-                    cell.fill      = header_fill
-                    cell.alignment = header_align
+            # ── 第3行：表头美化 ─────────────────────────────────────
+            header_fill   = PatternFill("solid", fgColor="3498DB")
+            header_font   = Font(bold=True, color="FFFFFF", size=11)
+            header_align  = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            thin_border   = Border(
+                left=Side(style='thin'), right=Side(style='thin'),
+                top=Side(style='thin'),  bottom=Side(style='thin')
+            )
+            for col_idx, col_name in enumerate(headers, 1):
+                cell = ws.cell(row=3, column=col_idx, value=col_name)
+                cell.font      = header_font
+                cell.fill      = header_fill
+                cell.alignment = header_align
+                cell.border    = thin_border
+
+            # ── 数据行：交替背景色 + 边框 ─────────────────────────
+            fill_even = PatternFill("solid", fgColor="EAF4FB")
+            fill_odd  = PatternFill("solid", fgColor="FFFFFF")
+            data_align = Alignment(horizontal="center", vertical="center")
+            for row_idx, record in enumerate(records, 4):
+                fill = fill_even if (row_idx % 2 == 0) else fill_odd
+                for col_idx in range(1, len(headers) + 1):
+                    cell = ws.cell(row=row_idx, column=col_idx,
+                                   value=record.get(headers[col_idx - 1], ''))
+                    cell.fill      = fill
+                    cell.alignment = data_align
                     cell.border    = thin_border
 
-                # ── 数据行：交替背景色 + 边框 ─────────────────────────
-                fill_even = PatternFill("solid", fgColor="EAF4FB")
-                fill_odd  = PatternFill("solid", fgColor="FFFFFF")
-                data_align = Alignment(horizontal="center", vertical="center")
-                for row_idx in range(4, 4 + len(records)):
-                    fill = fill_even if (row_idx % 2 == 0) else fill_odd
-                    for col_idx in range(1, len(df.columns) + 1):
-                        cell = ws.cell(row=row_idx, column=col_idx)
-                        cell.fill      = fill
-                        cell.alignment = data_align
-                        cell.border    = thin_border
+            # ── 自动列宽 ────────────────────────────────────────────
+            for col_idx, col_name in enumerate(headers, 1):
+                col_letter = get_column_letter(col_idx)
+                max_len = max(
+                    len(str(col_name)),
+                    *[len(str(r.get(col_name, ''))) for r in records[:50]]
+                ) if records else len(str(col_name))
+                ws.column_dimensions[col_letter].width = min(max_len + 4, 30)
 
-                # ── 自动列宽 ────────────────────────────────────────────
-                for col_idx, col_name in enumerate(df.columns, 1):
-                    col_letter = get_column_letter(col_idx)
-                    max_len = max(
-                        len(str(col_name)),
-                        *[len(str(r.get(col_name, ''))) for r in records[:50]]
-                    ) if records else len(str(col_name))
-                    ws.column_dimensions[col_letter].width = min(max_len + 4, 30)
+            wb.save(file_path)
 
             QMessageBox.information(
                 self, "导出成功",
@@ -9088,11 +9136,9 @@ class MainWindow(QMainWindow):
             return
 
         try:
-            import pandas as pd
-            import openpyxl
-
-            df = pd.DataFrame(history)
-            df.to_excel(file_path, index=False, engine='openpyxl')
+            # v5.95：纯 openpyxl 写出（去掉 pandas 依赖）
+            headers = _union_headers(history)
+            _save_table_to_xlsx(file_path, headers, history)
             QMessageBox.information(self, "成功", f"已导出 {len(history)} 条预警记录到:\n{file_path}")
         except Exception as e:
             QMessageBox.warning(self, "导出失败", f"导出预警历史时发生错误:\n{str(e)}")
