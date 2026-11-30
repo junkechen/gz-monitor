@@ -1509,7 +1509,8 @@ def margin_to_limit(value: float, param_name: str, thresholds: dict) -> float:
     threshold = thresholds[param_name]
     if threshold is None:
         return 999.0
-    if isinstance(threshold, tuple):
+    # v5.94 修复：同 get_warning_level，兼容 JSON 回读产生的 list
+    if isinstance(threshold, (tuple, list)):
         lower_bound, upper_bound = threshold
     else:
         lower_bound, upper_bound = None, threshold
@@ -1547,7 +1548,10 @@ def get_warning_level(value: float, param_name: str, thresholds: dict) -> str:
         return "正常"
 
     # ── 解析阈值格式 ────────────────────────────────────────────────────
-    if isinstance(threshold, tuple):
+    # v5.94 修复：阈值经 JSON 持久化回读后 tuple 会变成 list，
+    # 旧代码只认 tuple → list 落入 else 分支把整个 list 当上限，
+    # `list > 0` 抛 TypeError（crash.log REFRESH_UI_ERROR）。
+    if isinstance(threshold, (tuple, list)):
         lower_bound, upper_bound = threshold
     else:
         # 兼容旧格式：单个浮点数 = 只有上限

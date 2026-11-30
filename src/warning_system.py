@@ -404,7 +404,8 @@ class WarningSystem:
                                 projected = value + (value - last_val)
                                 from data_processor import margin_to_limit
                                 thr = thresholds.get(norm_name)
-                                if isinstance(thr, tuple):
+                                # v5.94 修复：阈值 JSON 回读后 tuple→list，旧代码只认 tuple
+                                if isinstance(thr, (tuple, list)):
                                     lo_t, hi_t = thr
                                 else:
                                     lo_t, hi_t = None, thr
@@ -460,6 +461,29 @@ class WarningSystem:
         # 合并实时+预测，统一刷新UI
         self._merge_and_notify()
 
+    @staticmethod
+    def _threshold_side_value(raw_th, predicted):
+        """v5.94：从阈值中取与预测值相关的数值侧（迟滞比较用）。
+
+        兼容三种格式：单个 float、(下限, 上限) 元组、[下限, 上限] 列表
+        （JSON 持久化回读后 tuple 会变成 list）。双侧都为数值时取与
+        predicted 更近的一侧——即触发当前预警的那一侧限值。
+        """
+        if isinstance(raw_th, (tuple, list)):
+            lower = raw_th[0] if len(raw_th) > 0 else None
+            upper = raw_th[1] if len(raw_th) > 1 else None
+            sides = [s for s in (lower, upper) if isinstance(s, (int, float))]
+            if not sides:
+                return 0
+            if len(sides) == 1:
+                return sides[0]
+            if isinstance(predicted, (int, float)):
+                return min(sides, key=lambda s: abs(predicted - s))
+            return upper if upper is not None else lower
+        if isinstance(raw_th, (int, float)):
+            return raw_th
+        return 0
+
     def check_and_alert_predictions(self, prediction_results: list, thresholds: dict,
                                      confidence_threshold: float = None):
         """
@@ -498,6 +522,10 @@ class WarningSystem:
             ent_name = item.get('ent_name', '')
             pred_type = item.get('pred_type', '预测')
             predicted = item.get('predicted')
+            try:
+                predicted = float(predicted)  # v5.94：服务端原值可能是字符串
+            except (TypeError, ValueError):
+                continue
             confidence = item.get('confidence', 1.0)  # 默认为1.0（实时数据场景）
 
             warning_key = f"pred_{subname}_{param_name}_{pred_type}"
@@ -532,7 +560,12 @@ class WarningSystem:
             lvl_order = {"正常": 0, "黄色预警": 1, "橙色预警": 2, "红色预警": 3}
             prev_order = lvl_order.get(prev_lvl, 0)
             curr_order = lvl_order.get(effective_level, 0)
-            threshold_val = thresholds.get(param_name, 0)
+            # v5.94 修复：阈值可能是 (下限, 上限) 元组/列表（JSON 回读后为 list），
+            # 旧代码直接把它当数值乘 1.03 → TypeError: can't multiply sequence
+            # by non-int of type 'float'（crash.log PRED_UI_ERROR，预测预警路径
+            # 每轮必现，且污染后续绘图状态）。
+            threshold_val = self._threshold_side_value(
+                thresholds.get(param_name, 0), predicted)
             margin = threshold_val * self._HYSTERESIS_MARGIN if threshold_val else 0
 
             if curr_order > prev_order:
