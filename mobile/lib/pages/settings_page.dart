@@ -112,6 +112,99 @@ class _SettingsPageState extends State<SettingsPage> {
     _toast(r);
   }
 
+  /// v1.6.1 声音自检：权限/渠道状态 + 两路对照测试
+  /// （测试1=系统默认音，测试2=软件报警音），一次定位无声根因。
+  Future<void> _showSoundDiagnostic() async {
+    await NotifyService.requestPermission();
+    final info = await NotifyService.diagnose();
+    if (!mounted) return;
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          title: const Text('声音诊断'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final e in info.entries)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Text('${e.key}：${e.value}',
+                        style: const TextStyle(fontSize: 12)),
+                  ),
+                const SizedBox(height: 10),
+                const Text('按顺序测试，根据"哪个响"定位问题：',
+                    style: TextStyle(fontSize: 12, color: Colors.grey)),
+                const SizedBox(height: 6),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    icon: const Icon(Icons.notifications_active, size: 16),
+                    label: const Text('测试1 · 系统默认提示音'),
+                    onPressed: () async {
+                      await NotifyService.showSystemDefaultSoundTest();
+                    },
+                  ),
+                ),
+                const SizedBox(height: 6),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.tonalIcon(
+                    icon: const Icon(Icons.alarm, size: 16),
+                    label: const Text('测试2 · 软件报警音（真实预警音）'),
+                    onPressed: () async {
+                      try {
+                        await NotifyService.showWarnings([
+                          WarningItem(
+                            key: 'soundtest|0|0',
+                            type: WarnType.exceed,
+                            entName: '声音测试',
+                            subid: '0',
+                            subname: '测试排口',
+                            param: '氨氮',
+                            value: '16.0',
+                            detail: '如果你听到提示音，说明声音报警正常',
+                            time: DateTime.now(),
+                          )
+                        ], sound: true);
+                      } catch (e) {
+                        setD(() => info['发送错误'] = '$e');
+                      }
+                    },
+                  ),
+                ),
+                const SizedBox(height: 10),
+                const Text(
+                  '判定：两个都响=正常；只有测试1响=软件渠道被手机改写'
+                  '（把上面渠道信息截图反馈）；都不响=手机侧问题'
+                  '（检查通知音量是否为0、勿扰模式）。',
+                  style: TextStyle(fontSize: 11.5),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () async {
+                final fresh = await NotifyService.diagnose();
+                setD(() => info
+                  ..clear()
+                  ..addAll(fresh));
+              },
+              child: const Text('刷新状态'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('关闭'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -140,24 +233,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   child: FilledButton.tonalIcon(
                     icon: const Icon(Icons.volume_up, size: 16),
                     label: const Text('测试声音报警'),
-                    onPressed: () async {
-                      // v1.5.2：先确保通知权限已授予，否则通知根本弹不出来
-                      await NotifyService.requestPermission();
-                      await NotifyService.showWarnings([
-                        WarningItem(
-                          key: 'soundtest|0|0',
-                          type: WarnType.exceed,
-                          entName: '声音测试',
-                          subid: '0',
-                          subname: '测试排口',
-                          param: '氨氮',
-                          value: '16.0',
-                          detail: '如果你听到提示音，说明声音报警正常',
-                          time: DateTime.now(),
-                        )
-                      ], sound: true);
-                      _toast('测试通知已发出，请听是否有提示音');
-                    },
+                    onPressed: _showSoundDiagnostic,
                   ),
                 ),
                 const SizedBox(height: 16),

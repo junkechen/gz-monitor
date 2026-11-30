@@ -18,17 +18,82 @@ class NotifyService {
       android: AndroidInitializationSettings('@mipmap/ic_launcher'),
     );
     await _plugin.initialize(settings: settings);
-    // v1.5.2：清理历史遗留渠道（v1.4.0/v1.5.1 创建的旧渠道声音设置已固化）
     try {
       final android = _plugin.resolvePlatformSpecificImplementation<
           AndroidFlutterLocalNotificationsPlugin>();
       final channels = await android?.getNotificationChannels() ?? const [];
       for (final c in channels) {
-        if (c.id != _channelSound && c.id != _channelMute && c.id.startsWith('gz_warn')) {
+        if (c.id == _channelSound) {
+          // v1.6.1 渠道自愈：声音渠道若丢失自定义 wav 配置（被 ROM 改写或
+          // 旧版本固化），删除后由下一次 showWarnings 自动带声音重建
+          final s = c.sound;
+          final ok = s is RawResourceAndroidNotificationSound &&
+              s.sound == 'warn_sound';
+          if (!ok) {
+            await android?.deleteNotificationChannel(channelId: c.id);
+          }
+        } else if (c.id.startsWith('gz_warn') &&
+            c.id != _channelMute &&
+            c.id != 'gz_warn_default') {
+          // 清理历史遗留渠道（v1.4.0/v1.5.1 的无声旧渠道）
           await android?.deleteNotificationChannel(channelId: c.id);
         }
       }
     } catch (_) {}
+  }
+
+  /// v1.6.1：通知环境诊断（权限 + 渠道状态），供设置页声音自检展示。
+  static Future<Map<String, String>> diagnose() async {
+    final r = <String, String>{};
+    try {
+      final android = _plugin.resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin>();
+      final enabled = await android?.areNotificationsEnabled();
+      r['权限'] = enabled == true ? '已授予' : '被拒绝（通知根本不会弹出）';
+      final channels = await android?.getNotificationChannels() ?? const [];
+      if (channels.isEmpty) {
+        r['渠道'] = '尚未创建（发过通知后才有）';
+      }
+      for (final c in channels) {
+        final s = c.sound;
+        final soundDesc = s == null
+            ? '系统默认'
+            : s is RawResourceAndroidNotificationSound
+                ? 'raw/${s.sound}'
+                : s.runtimeType.toString();
+        r['渠道 ${c.id}'] =
+            '重要性 ${c.importance.name} · 声音 $soundDesc';
+      }
+    } catch (e) {
+      r['诊断异常'] = '$e';
+    }
+    return r;
+  }
+
+  /// v1.6.1：发一条使用「系统默认通知音」的对照测试通知。
+  /// 与自带 wav 渠道配合定位：系统默认音响而 wav 不响=渠道/wav 问题；
+  /// 两个都不响=手机侧（通知音量/勿扰）问题。
+  static Future<void> showSystemDefaultSoundTest() async {
+    await init();
+    const details = NotificationDetails(
+      android: AndroidNotificationDetails(
+        'gz_warn_default',
+        '声音诊断（系统默认音）',
+        channelDescription: '对照测试：使用系统默认通知音',
+        importance: Importance.max,
+        priority: Priority.high,
+        playSound: true,
+        enableVibration: true,
+        // 不指定 sound → 走系统默认通知音
+        onlyAlertOnce: false,
+      ),
+    );
+    const id = 9000;
+    await _plugin.show(
+        id: id,
+        title: '声音诊断 · 系统默认音',
+        body: '如果刚才听到系统提示音，说明手机音频正常',
+        notificationDetails: details);
   }
 
   /// Android 13+ 运行时通知权限
