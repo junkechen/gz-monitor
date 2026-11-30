@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v1.5.2: Flutter release 默认开 resource shrinker，会删掉无静态引用的
+     res/raw 资源；插件运行时才用 getIdentifier("raw") 查找提示音，
+     静态分析看不到引用，必须显式 keep，否则 APK 内没有 wav、渠道无声。 -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@raw/warn_sound" />

@@ -37,6 +37,10 @@ android {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.getByName("debug")
+            // v1.5.2: 必须关闭资源收缩——收缩器会把运行时才通过 getIdentifier
+            // 查找的 res/raw/warn_sound.wav 当作无用资源删除（keep.xml 实测无效），
+            // 导致通知渠道创建时无声并固化。
+            isShrinkResources = false
         }
     }
 }

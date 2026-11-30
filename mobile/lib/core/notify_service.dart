@@ -7,9 +7,10 @@ class NotifyService {
   static final FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
 
-  // v1.5.1：换渠道 ID，绕开旧版本已创建渠道的声音设置（Android 渠道不可代码改）
-  static const _channelSound = 'gz_warn_sound2';
-  static const _channelMute = 'gz_warn_mute2';
+  // v1.5.2：再换渠道 ID——v1.5.1 的 wav 被 release 资源收缩器误删，
+  // 旧渠道已创建为无声且不可改，必须用全新渠道 ID 才能带上声音
+  static const _channelSound = 'gz_warn_sound3';
+  static const _channelMute = 'gz_warn_mute3';
   static int _lastNotifId = 0;
 
   static Future<void> init() async {
@@ -17,6 +18,17 @@ class NotifyService {
       android: AndroidInitializationSettings('@mipmap/ic_launcher'),
     );
     await _plugin.initialize(settings: settings);
+    // v1.5.2：清理历史遗留渠道（v1.4.0/v1.5.1 创建的旧渠道声音设置已固化）
+    try {
+      final android = _plugin.resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin>();
+      final channels = await android?.getNotificationChannels() ?? const [];
+      for (final c in channels) {
+        if (c.id != _channelSound && c.id != _channelMute && c.id.startsWith('gz_warn')) {
+          await android?.deleteNotificationChannel(channelId: c.id);
+        }
+      }
+    } catch (_) {}
   }
 
   /// Android 13+ 运行时通知权限

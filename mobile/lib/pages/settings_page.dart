@@ -141,6 +141,8 @@ class _SettingsPageState extends State<SettingsPage> {
                     icon: const Icon(Icons.volume_up, size: 16),
                     label: const Text('测试声音报警'),
                     onPressed: () async {
+                      // v1.5.2：先确保通知权限已授予，否则通知根本弹不出来
+                      await NotifyService.requestPermission();
                       await NotifyService.showWarnings([
                         WarningItem(
                           key: 'soundtest|0|0',
