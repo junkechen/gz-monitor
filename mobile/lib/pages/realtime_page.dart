@@ -25,13 +25,18 @@ class RealtimePage extends StatefulWidget {
 }
 
 class _RealtimePageState extends State<RealtimePage>
-    with AutomaticKeepAliveClientMixin {
+    with AutomaticKeepAliveClientMixin, WidgetsBindingObserver {
   bool _loading = true;
   String? _error;
   List<OutletGroup> _groups = [];
   bool _autoRefresh = true;
   Timer? _timer;
+  bool _busy = false; // v1.6.2 防重入：上一轮请求未完成时跳过
   DateTime? _lastUpdated;
+
+  // v1.6.2 分节预计算：build 前一次遍历生成行模型，
+  // 消除旧版 itemBuilder 中每 item 都执行 _entNames/where 的 O(n²)
+  final List<_Row> _rows = [];
 
   @override
   bool get wantKeepAlive => true;
@@ -39,20 +44,54 @@ class _RealtimePageState extends State<RealtimePage>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this); // v1.6.2 发热修复
     _refresh();
     _startTimer();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
     super.dispose();
+  }
+
+  // v1.6.2 发热修复：APP 退到后台后停掉前台自动刷新——
+  // 后台监测 isolate 已每 60s 拉数据并预警，前台服务+wakelock
+  // 会阻止进程冻结，旧版定时器在后台继续跑导致每分钟两轮
+  // 网络请求+解析，持续发热耗电。回前台时恢复。
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      if (_autoRefresh) _startTimer();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      _timer?.cancel();
+    }
   }
 
   void _startTimer() {
     _timer?.cancel();
     _timer = Timer.periodic(
         const Duration(seconds: kAutoRefreshSeconds), (_) => _refresh());
+  }
+
+  void _rebuildRows() {
+    final cnt = <String, int>{};
+    for (final g in _groups) {
+      cnt[g.entName] = (cnt[g.entName] ?? 0) + 1;
+    }
+    _rows
+      ..clear()
+      ..add(const _Row.header());
+    String? lastEnt;
+    for (final g in _groups) {
+      if (g.entName != lastEnt) {
+        lastEnt = g.entName;
+        _rows.add(_Row.section(g.entName, cnt[g.entName] ?? 0));
+      }
+      _rows.add(_Row.card(g));
+    }
   }
 
   Color _statusColor(String status) {
@@ -64,6 +103,8 @@ class _RealtimePageState extends State<RealtimePage>
 
   Future<void> _refresh() async {
     if (!widget.manager.isLoggedIn) return;
+    if (_busy) return; // v1.6.2 防重入
+    _busy = true;
     setState(() {
       _loading = _groups.isEmpty;
       _error = null;
@@ -78,6 +119,7 @@ class _RealtimePageState extends State<RealtimePage>
         _groups = g;
         _loading = false;
         _lastUpdated = DateTime.now();
+        _rebuildRows();
       });
       widget.onWarnings(fresh);
     } catch (e) {
@@ -86,6 +128,8 @@ class _RealtimePageState extends State<RealtimePage>
         _loading = false;
         _error = '获取实时数据失败：$e';
       });
+    } finally {
+      _busy = false;
     }
   }
 
@@ -98,9 +142,6 @@ class _RealtimePageState extends State<RealtimePage>
 
   String _hhmm(DateTime t) =>
       '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
-
-  List<String> get _entNames =>
-      _groups.map((g) => g.entName).toSet().toList();
 
   @override
   Widget build(BuildContext context) {
@@ -136,52 +177,43 @@ class _RealtimePageState extends State<RealtimePage>
         child: ListView.builder(
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(12, 6, 12, 24),
-          itemCount: _groups.length + _entNames.length + 1,
+          itemCount: _rows.length,
           itemBuilder: (_, i) {
-            // 头部：自动刷新开关 + 更新时间
-            if (i == 0) {
-              return _buildHeader();
+            final r = _rows[i];
+            if (r.kind == _RowKind.header) return _buildHeader();
+            if (r.kind == _RowKind.section) {
+              return _buildSection(r.entName!, r.outletCount);
             }
-            // 分节标题
-            int offset = 1;
-            for (final ent in _entNames) {
-              final entGroups =
-                  _groups.where((g) => g.entName == ent).toList();
-              if (i == offset) {
-                return Padding(
-                  padding: const EdgeInsets.only(top: 8, bottom: 4),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.business, size: 14,
-                          color: Color(0xFF2D9E60)),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(ent,
-                            style: const TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                                color: Color(0xFF2D9E60)),
-                            overflow: TextOverflow.ellipsis),
-                      ),
-                      Text('${entGroups.length} 个排口',
-                          style: TextStyle(
-                              fontSize: 11, color: Colors.grey.shade600)),
-                    ],
-                  ),
-                );
-              }
-              offset += 1 + entGroups.length;
-              if (i < offset) {
-                return _buildOutletCard(
-                    entGroups[i - (offset - entGroups.length)]);
-              }
-            }
-            return const SizedBox.shrink();
+            return _buildOutletCard(r.group!);
           },
         ),
       );
     }
     return Scaffold(body: body);
+  }
+
+  Widget _buildSection(String ent, int count) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 8, bottom: 4),
+      child: Row(
+        children: [
+          const Icon(Icons.business,
+              size: 14, color: Color(0xFF2D9E60)),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(ent,
+                style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF2D9E60)),
+                overflow: TextOverflow.ellipsis),
+          ),
+          Text('$count 个排口',
+              style: TextStyle(
+                  fontSize: 11, color: Colors.grey.shade600)),
+        ],
+      ),
+    );
   }
 
   Widget _buildHeader() {
@@ -305,4 +337,26 @@ class _RealtimePageState extends State<RealtimePage>
       ),
     );
   }
+}
+
+// ── v1.6.2 分节行模型：build 前一次遍历生成，itemBuilder 直接取用 ──
+enum _RowKind { header, section, card }
+
+class _Row {
+  final _RowKind kind;
+  final String? entName;
+  final int outletCount;
+  final OutletGroup? group;
+  const _Row.header()
+      : kind = _RowKind.header,
+        entName = null,
+        outletCount = 0,
+        group = null;
+  const _Row.section(this.entName, this.outletCount)
+      : kind = _RowKind.section,
+        group = null;
+  const _Row.card(this.group)
+      : kind = _RowKind.card,
+        entName = null,
+        outletCount = 0;
 }
