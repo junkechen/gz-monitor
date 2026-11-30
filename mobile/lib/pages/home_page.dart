@@ -44,10 +44,12 @@ class _HomePageState extends State<HomePage> {
   void _onWarnings(List<WarningItem> fresh) {
     if (!mounted) return;
     setState(() {});
-    if (fresh.isNotEmpty) {
-      // v1.4.0：系统通知（提示音可关）+ 微信推送，失败均不阻断
-      NotifyService.showWarnings(fresh, sound: _cfg.soundOn);
-      PushService.send(_cfg, fresh);
+    // v1.6.0：通知与微信推送只发「升级/恢复」事件——
+    // 同等级持续、降级、远离限值的静默预警不再打扰
+    final events = _engine.lastEvents;
+    if (events.isNotEmpty) {
+      NotifyService.showEvents(events, sound: _cfg.soundOn);
+      PushService.sendEvents(_cfg, events);
     }
     if (fresh.isNotEmpty && _tab != 1) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(

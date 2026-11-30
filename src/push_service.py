@@ -11,6 +11,7 @@ import os
 import sys
 import threading
 import urllib.request
+from typing import Dict
 
 logger = logging.getLogger(__name__)
 
@@ -61,11 +62,14 @@ def save_config(cfg: dict) -> None:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
 
 
-def format_message(warnings: list, max_level: str) -> tuple:
-    """把预警列表排成一条推送，返回 (title, content)。"""
-    title = f'GZ安环预警 {max_level}（{len(warnings)} 条）'
+def format_message(rising: list, recovered: list, max_level: str) -> tuple:
+    """把预警/恢复列表排成一条推送，返回 (title, content)。
+
+    v5.93：新预警（或等级升级）与恢复正常合并在同一条消息里，
+    减少消息条数；恢复部分只给一行摘要。
+    """
     lines = []
-    for w in warnings[:8]:
+    for w in rising[:8]:
         ent = w.get('ent_name', '')
         sub = w.get('subname', '')
         param = w.get('param', '')
@@ -74,9 +78,27 @@ def format_message(warnings: list, max_level: str) -> tuple:
         typ = w.get('type', 'realtime')
         tag = '[实时]' if typ == 'realtime' else f'[{typ}]'
         lines.append(f'{tag} {level} {ent} {sub}\n  {param}: {value}')
-    if len(warnings) > 8:
-        lines.append(f'……另有 {len(warnings) - 8} 条，请打开软件查看')
-    return title, '\n\n'.join(lines)
+    if len(rising) > 8:
+        lines.append(f'……另有 {len(rising) - 8} 条，请打开软件查看')
+    content = '\n\n'.join(lines) if lines else ''
+
+    if recovered:
+        rec_lines = []
+        for w in recovered[:8]:
+            ent = w.get('ent_name', '')
+            sub = w.get('subname', '')
+            param = w.get('param', '')
+            value = w.get('value', '')
+            rec_lines.append(f'✅ {ent} {sub} {param} 已恢复正常（当前 {value}）')
+        if len(recovered) > 8:
+            rec_lines.append(f'……另有 {len(recovered) - 8} 项恢复正常')
+        content = (content + '\n\n' if content else '') + '\n'.join(rec_lines)
+
+    if rising:
+        title = f'GZ安环预警 {max_level}（{len(rising)} 条）'
+    else:
+        title = f'GZ安环 · {len(recovered)} 项指标已恢复正常'
+    return title, content
 
 
 def _post(cfg: dict, title: str, content: str) -> None:
@@ -105,25 +127,66 @@ def _post(cfg: dict, title: str, content: str) -> None:
         logger.warning('微信推送异常: %s', e)
 
 
+_LEVEL_ORDER = {"正常": 0, "黄色预警": 1, "橙色预警": 2, "红色预警": 3}
+
+
 class PushService:
-    """维护已推送预警 key，只推新增；预警恢复后 key 自动移除，下次可再报。"""
+    """v5.93 状态机推送：仅「等级升级」或「恢复正常」时推送。
+
+    旧版按 (ent|sub|param|type|level) 做 key 去重：同值预警每 30~60 分钟
+    周期性重报一次就重推一次，且黄→橙→红每次跳变都推新消息，打扰严重。
+    新版按 (ent|sub|param) 记录上次推送等级：
+    - 等级升高（新预警/升级）→ 推送
+    - 降回正常 → 推送一条恢复摘要
+    - 同级持续或降级 → 静默
+    """
 
     def __init__(self):
-        self._pushed_keys = set()
+        self._last_levels: Dict[str, int] = {}
+
+    @staticmethod
+    def _param_key(w: dict) -> str:
+        return '|'.join(str(w.get(k, '')) for k in ('ent_name', 'subname', 'param'))
 
     def push(self, warnings: list, max_level: str) -> None:
         cfg = load_config()
         if not cfg.get('enabled') or not cfg.get('token') or not warnings:
             return
-        current, fresh = set(), []
+
+        # 聚合本轮每个参数的最高等级（同参数可能同时有超标+同值多条）
+        current: Dict[str, tuple] = {}
         for w in warnings:
-            key = '|'.join(str(w.get(k, '')) for k in
-                           ('ent_name', 'subname', 'param', 'type', 'level'))
-            current.add(key)
-            if key not in self._pushed_keys:
-                fresh.append(w)
-        self._pushed_keys = current
-        if not fresh:
+            k = self._param_key(w)
+            lvl = _LEVEL_ORDER.get(str(w.get('level', '')), 0)
+            if k not in current or lvl > current[k][0]:
+                current[k] = (lvl, w)
+
+        rising, recovered = [], []
+        for k, (lvl, w) in current.items():
+            prev = self._last_levels.get(k, 0)
+            if lvl > prev:
+                rising.append(w)      # 新预警或等级升级
+            elif lvl == 0 and prev > 0:
+                recovered.append(dict(w, level='正常'))  # 恢复正常
+
+        # 上一轮有、本轮数据里消失的参数 → 视为恢复正常
+        for k, prev in list(self._last_levels.items()):
+            if k not in current and prev > 0:
+                parts = k.split('|')
+                ent = parts[0] if len(parts) > 0 else ''
+                sub = parts[1] if len(parts) > 1 else ''
+                param = parts[2] if len(parts) > 2 else ''
+                recovered.append({'ent_name': ent, 'subname': sub,
+                                  'param': param, 'value': '—',
+                                  'level': '正常', 'type': 'recovered'})
+            if k not in current:
+                del self._last_levels[k]
+
+        # 更新状态
+        for k, (lvl, _) in current.items():
+            self._last_levels[k] = lvl
+
+        if not rising and not recovered:
             return
-        title, content = format_message(fresh, max_level)
+        title, content = format_message(rising, recovered, max_level)
         threading.Thread(target=_post, args=(cfg, title, content), daemon=True).start()

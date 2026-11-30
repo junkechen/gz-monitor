@@ -127,10 +127,13 @@ class MonitorTaskHandler extends TaskHandler {
         await _manager!.loginAll(accounts);
         groups = await _manager!.fetchMergedRealtime();
       }
-      final fresh = _engine.ingest(groups);
-      if (fresh.isNotEmpty) {
-        await NotifyService.showWarnings(fresh, sound: _cfg.soundOn);
-        await PushService.send(_cfg, fresh); // 推送失败不阻断本地预警
+      // v1.6.0：通知与微信推送只发「升级/恢复」事件——
+      // 同等级持续、降级、远离限值的静默预警不再打扰（预警页仍可见）
+      _engine.ingest(groups);
+      final events = _engine.lastEvents;
+      if (events.isNotEmpty) {
+        await NotifyService.showEvents(events, sound: _cfg.soundOn);
+        await PushService.sendEvents(_cfg, events); // 推送失败不阻断本地预警
       }
       final now = DateTime.now();
       final hhmm = '${now.hour.toString().padLeft(2, '0')}:'

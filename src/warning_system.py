@@ -101,6 +101,9 @@ class WarningSystem:
         self._rapid_change_debounce: Dict[Tuple[str, str, str], int] = {}
         self._rapid_change_cooldown = 5  # 急剧变化后冷却5次（5分钟）才重新检测
 
+        # ── v5.93 预警历史写入去重（同 key 同等级 10 分钟内只写一次） ────────
+        self._hist_dedupe: Dict[str, float] = {}
+
         # ── 干预历史记录 ─────────────────────────────────────────────────────
         self._intervention_history: List[dict] = []
         self._max_intervention_history = 500
@@ -346,26 +349,34 @@ class WarningSystem:
                             if first_val is not None and first_val != 0:
                                 all_same = all(abs(v - first_val) < 1e-9 for v in window_values)
                                 if all_same:
-                                    same_key = f"{warn_key}_samevalue"
-                                    if same_key not in self.current_warnings:
-                                        new_warnings.add(same_key)
-                                        same_level = "黄色预警"
-                                        if max_level == "正常":
-                                            max_level = same_level
-                                        warnings_detail.append({
-                                            'subname': subname,
-                                            'ent_name': ent_name,
-                                            'param': norm_name,
-                                            'value': value,
-                                            'level': same_level,
-                                            'threshold': f"连续{max_same_minutes}分钟同值",
-                                            'datetime': now_str,
-                                            'type': 'realtime_samevalue',
-                                            'detail': f"连续{max_same_minutes}分钟值保持不变（{value}），可能存在设备故障或数据异常"
-                                        })
-                                        self._add_to_history(warnings_detail[-1])
-                                        # 清空历史，防止持续重复报警
-                                        history.clear()
+                                    # v5.93 门控：仅当值接近限值（余量≤10%）或已超限时，
+                                    # 同值才值得报警（设备卡死/数据异常叠加超标风险）。
+                                    # 远离限值的同值（低负荷平稳期等）完全静默；
+                                    # 保留窗口不 clear，一旦逼近限值可立即触发。
+                                    from data_processor import margin_to_limit
+                                    if margin_to_limit(value, norm_name, thresholds) > 0.10:
+                                        pass
+                                    else:
+                                        same_key = f"{warn_key}_samevalue"
+                                        if same_key not in self.current_warnings:
+                                            new_warnings.add(same_key)
+                                            same_level = "黄色预警"
+                                            if max_level == "正常":
+                                                max_level = same_level
+                                            warnings_detail.append({
+                                                'subname': subname,
+                                                'ent_name': ent_name,
+                                                'param': norm_name,
+                                                'value': value,
+                                                'level': same_level,
+                                                'threshold': f"连续{max_same_minutes}分钟同值",
+                                                'datetime': now_str,
+                                                'type': 'realtime_samevalue',
+                                                'detail': f"连续{max_same_minutes}分钟值保持不变（{value}），可能存在设备故障或数据异常"
+                                            })
+                                            self._add_to_history(warnings_detail[-1])
+                                            # 清空历史，防止持续重复报警
+                                            history.clear()
                 else:
                     # 非同值检测参数：保留少量历史用于急剧变化检测
                     if hist_key not in self._same_value_history:
@@ -386,26 +397,43 @@ class WarningSystem:
                             change = abs(value - last_val) / abs(last_val) * 100
                             if change >= change_pct:
                                 change_type = "急剧上升" if value > last_val else "急剧下降"
-                                rapid_key = f"{warn_key}_rapidchange"
-                                if rapid_key not in self.current_warnings:
-                                    new_warnings.add(rapid_key)
-                                    rapid_level = "黄色预警"
-                                    if max_level == "正常":
-                                        max_level = rapid_level
-                                    warnings_detail.append({
-                                        'subname': subname,
-                                        'ent_name': ent_name,
-                                        'param': norm_name,
-                                        'value': value,
-                                        'level': rapid_level,
-                                        'threshold': f"变化{change:.0f}%（>{change_pct}%）",
-                                        'datetime': now_str,
-                                        'type': 'realtime_rapidchange',
-                                        'detail': f"数值{change_type}（{last_val:.2f} → {value:.2f}，变化{change:.0f}%）"
-                                    })
-                                    self._add_to_history(warnings_detail[-1])
-                                    # 触发冷却
-                                    self._rapid_change_debounce[hist_key] = self._rapid_change_cooldown
+                                # v5.93 门控：趋势明确指向越限才报警。
+                                # 线性外推一步（value + 本步变化量），若将越限，
+                                # 或当前值已接近限值（余量≤15%）→ 报；
+                                # 远离限值的正常波动（无论方向）静默不打扰。
+                                projected = value + (value - last_val)
+                                from data_processor import margin_to_limit
+                                thr = thresholds.get(norm_name)
+                                if isinstance(thr, tuple):
+                                    lo_t, hi_t = thr
+                                else:
+                                    lo_t, hi_t = None, thr
+                                over_projected = (
+                                    (hi_t is not None and hi_t > 0 and projected > hi_t) or
+                                    (lo_t is not None and lo_t != 0 and projected < lo_t))
+                                near_limit = margin_to_limit(
+                                    value, norm_name, thresholds) <= 0.15
+                                if over_projected or near_limit:
+                                    rapid_key = f"{warn_key}_rapidchange"
+                                    if rapid_key not in self.current_warnings:
+                                        new_warnings.add(rapid_key)
+                                        rapid_level = "黄色预警"
+                                        if max_level == "正常":
+                                            max_level = rapid_level
+                                        warnings_detail.append({
+                                            'subname': subname,
+                                            'ent_name': ent_name,
+                                            'param': norm_name,
+                                            'value': value,
+                                            'level': rapid_level,
+                                            'threshold': f"变化{change:.0f}%（>{change_pct}%）",
+                                            'datetime': now_str,
+                                            'type': 'realtime_rapidchange',
+                                            'detail': f"数值{change_type}（{last_val:.2f} → {value:.2f}，变化{change:.0f}%）"
+                                        })
+                                        self._add_to_history(warnings_detail[-1])
+                                        # 触发冷却
+                                        self._rapid_change_debounce[hist_key] = self._rapid_change_cooldown
 
                 # 更新急剧变化检测的上一个值（对所有参数生效）
                 self._last_value[hist_key] = value
@@ -614,7 +642,24 @@ class WarningSystem:
             self.warning_callback(all_details, is_warning=has_warning, max_level=max_level)
 
     def _add_to_history(self, warning: dict):
-        """添加到预警历史"""
+        """添加到预警历史
+
+        v5.93 去重：同（排口|参数|类型|等级）10 分钟内只写一次——
+        旧版超标持续期间每轮刷新都写一条，历史文件每分钟膨胀且无法分辨新事件。
+        """
+        dedupe_key = '|'.join(str(warning.get(k, '')) for k in
+                              ('ent_name', 'subname', 'param', 'type', 'level'))
+        now_ts = time.time()
+        last_ts = self._hist_dedupe.get(dedupe_key)
+        if last_ts is not None and now_ts - last_ts < 600:
+            return
+        self._hist_dedupe[dedupe_key] = now_ts
+        # 防止去重字典无限增长
+        if len(self._hist_dedupe) > 500:
+            excess = len(self._hist_dedupe) - 400
+            for k in list(self._hist_dedupe.keys())[:excess]:
+                self._hist_dedupe.pop(k, None)
+
         self.warning_history.append(warning)
 
         # 限制历史记录数量

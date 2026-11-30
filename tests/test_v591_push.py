@@ -17,11 +17,19 @@ class TestPushService(unittest.TestCase):
              'value': '8.9', 'level': '黄色预警', 'type': 'realtime'}
             for _ in range(10)
         ]
-        title, content = format_message(warnings, '黄色预警')
+        title, content = format_message(warnings, [], '黄色预警')
         self.assertIn('黄色预警', title)
         self.assertIn('10 条', title)
         self.assertIn('氨氮: 8.9', content)
         self.assertIn('另有 2 条', content)
+
+    def test_format_message_recovered_only(self):
+        """v5.93：仅恢复时也生成推送（标题为恢复通知）"""
+        rec = [{'ent_name': '冠洲', 'subname': '排口', 'param': '氨氮',
+                'value': '5.0', 'level': '正常', 'type': 'recovered'}]
+        title, content = format_message([], rec, '正常')
+        self.assertIn('恢复正常', title)
+        self.assertIn('已恢复正常', content)
 
     def test_config_roundtrip(self):
         cfg = load_config()
@@ -30,6 +38,7 @@ class TestPushService(unittest.TestCase):
         self.assertIn('topic', cfg)
 
     def test_dedup_new_keys_only(self):
+        """v5.93 状态机：升级/恢复才推，同级持续与降级不推"""
         svc = PushService()
         cfg = {'enabled': True, 'token': 'tk', 'topic': ''}
         import push_service
@@ -40,14 +49,22 @@ class TestPushService(unittest.TestCase):
         try:
             w = {'ent_name': '冠洲', 'subname': '排口', 'param': '氨氮',
                  'value': '8.9', 'level': '黄色预警', 'type': 'realtime'}
-            svc.push([w], '黄色预警')
-            svc.push([w], '黄色预警')  # 同一预警不重复推
+            svc.push([w], '黄色预警')      # 新预警 → 推
             self.assertEqual(len(called), 1)
-            w2 = dict(w, param='COD')
-            svc.push([w, w2], '橙色预警')  # 新增参数应推
+            svc.push([w], '黄色预警')      # 同级持续 → 不推
+            self.assertEqual(len(called), 1)
+            w2 = dict(w, param='COD', level='橙色预警')
+            svc.push([w, w2], '橙色预警')  # COD 新预警（升级）→ 推
             self.assertEqual(len(called), 2)
-            svc.push([w2], '黄色预警')  # 氨氮恢复后只剩 COD，不重复
-            self.assertEqual(len(called), 2)
+            w2y = dict(w2, level='黄色预警')
+            svc.push([w2y], '黄色预警')    # COD 降级不推；氨氮消失 → 恢复提醒
+            self.assertEqual(len(called), 3)
+            self.assertIn('已恢复', called[-1][1])
+            svc.push([w2y], '黄色预警')    # 状态稳定 → 不推
+            self.assertEqual(len(called), 3)
+            wr = dict(w, value='5.0')      # 氨氮重新出现（黄）→ 推
+            svc.push([w2y, wr], '黄色预警')
+            self.assertEqual(len(called), 4)
         finally:
             push_service.load_config = old
 

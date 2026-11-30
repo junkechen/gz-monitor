@@ -17,7 +17,7 @@ class _WarningPageState extends State<WarningPage>
   @override
   bool get wantKeepAlive => true;
 
-  static const _types = ['全部', '超标', '同值', '急剧上升', '急剧下降'];
+  static const _types = ['全部', '超标', '同值', '急剧上升', '急剧下降', '接近限值'];
 
   Color _typeColor(WarnType t) {
     switch (t) {
@@ -29,6 +29,8 @@ class _WarningPageState extends State<WarningPage>
         return const Color(0xFFFF7B72);
       case WarnType.rapidDrop:
         return const Color(0xFF58A6FF);
+      case WarnType.approach:
+        return const Color(0xFFE3B341);
     }
   }
 
@@ -42,6 +44,8 @@ class _WarningPageState extends State<WarningPage>
         return Icons.trending_up;
       case WarnType.rapidDrop:
         return Icons.trending_down;
+      case WarnType.approach:
+        return Icons.speed;
     }
   }
 

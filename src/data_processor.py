@@ -1498,9 +1498,41 @@ def check_threshold(value: float, param_name: str, thresholds: dict) -> bool:
         return False
 
 
+def margin_to_limit(value: float, param_name: str, thresholds: dict) -> float:
+    """v5.93：值距最近限值的相对余量（0=贴着限值，1.0=余量100%，无限值=999）。
+
+    供同值/急变预警的「接近限值才推送」门控使用，与 get_warning_level 同一套
+    阈值解析。双限参数（如 pH）取较近一侧。
+    """
+    if param_name not in thresholds:
+        return 999.0
+    threshold = thresholds[param_name]
+    if threshold is None:
+        return 999.0
+    if isinstance(threshold, tuple):
+        lower_bound, upper_bound = threshold
+    else:
+        lower_bound, upper_bound = None, threshold
+    margins = []
+    if upper_bound is not None and upper_bound > 0:
+        margins.append(max(0.0, (upper_bound - value) / upper_bound))
+    if lower_bound is not None and lower_bound != 0:
+        margins.append(max(0.0, (value - lower_bound) / abs(lower_bound)))
+    return min(margins) if margins else 999.0
+
+
 def get_warning_level(value: float, param_name: str, thresholds: dict) -> str:
     """
     获取预警等级（正常/黄色/橙色/红色）
+
+    v5.93 分级重构（降噪：未超限不报，接近限值才"关注"，超限按幅度分级）：
+    - 已超上限：超幅 ≤20% → 橙色（超标），>20% → 红色（严重超标）
+    - 已破下限：破幅 ≤20% → 橙色，>20% → 红色
+    - 未超限但距限值 ≤5% → 黄色（关注：即将到达限值）
+    - 其余（远离限值）→ 正常，静默
+
+    旧版（超幅<10%算正常、10-20%黄、20-30%橙、≥30%红）会导致轻微超标漏报、
+    严重超标才报警偏晚；且无"接近限值"预警，超标总是突然出现。
 
     thresholds格式支持：
     - 单个浮点数：只有上限检测
@@ -1524,42 +1556,21 @@ def get_warning_level(value: float, param_name: str, thresholds: dict) -> str:
     if upper_bound is None and lower_bound is None:
         return "正常"
 
-    # ── 计算偏离程度，确定预警等级 ──────────────────────────────────────
-    # 三等级：超过阈值<110%为黄色，110%-120%为橙色，>120%为红色
+    # ── 上限检测：超幅 ≤20% 橙、>20% 红 ─────────────────────────────────
+    if upper_bound is not None and upper_bound > 0 and value > upper_bound:
+        ratio = (value - upper_bound) / upper_bound
+        return "红色预警" if ratio > 0.20 else "橙色预警"
 
-    def _calc_level(abs_deviation: float, base: float) -> str:
-        """基于偏离量和基准值计算预警等级"""
-        if base <= 0:
-            return "正常"
-        pct = abs_deviation / base
-        if pct < 0.10:
-            return "正常"
-        elif pct < 0.20:
-            return "黄色预警"
-        elif pct < 0.30:
-            return "橙色预警"
-        else:
-            return "红色预警"
+    # ── 下限检测：破幅 ≤20% 橙、>20% 红 ─────────────────────────────────
+    if lower_bound is not None and lower_bound != 0 and value < lower_bound:
+        ratio = (lower_bound - value) / abs(lower_bound)
+        return "红色预警" if ratio > 0.20 else "橙色预警"
 
-    max_level = "正常"
+    # ── 未超限：距限值 ≤5% 视为"关注"（黄色），其余静默 ──────────────────
+    if margin_to_limit(value, param_name, thresholds) <= 0.05:
+        return "黄色预警"
 
-    # ── 上限检测 ────────────────────────────────────────────────────────
-    if upper_bound is not None and value > upper_bound:
-        deviation = value - upper_bound
-        lvl = _calc_level(deviation, upper_bound)
-        lvl_order = {"正常": 0, "黄色预警": 1, "橙色预警": 2, "红色预警": 3}
-        if lvl_order.get(lvl, 0) > lvl_order.get(max_level, 0):
-            max_level = lvl
-
-    # ── 下限检测 ────────────────────────────────────────────────────────
-    if lower_bound is not None and value < lower_bound:
-        deviation = lower_bound - value
-        lvl = _calc_level(deviation, lower_bound)
-        lvl_order = {"正常": 0, "黄色预警": 1, "橙色预警": 2, "红色预警": 3}
-        if lvl_order.get(lvl, 0) > lvl_order.get(max_level, 0):
-            max_level = lvl
-
-    return max_level
+    return "正常"
 
 
 def get_display_params_for_sub(sub_type: str) -> List[str]:

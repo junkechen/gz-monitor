@@ -80,4 +80,19 @@ class NotifyService {
     await _plugin.show(
         id: notifId, title: title, body: body, notificationDetails: details);
   }
+
+  /// v1.6.0：按事件弹通知（升级有声渠道，恢复走静默渠道）。
+  /// 空事件不弹——同等级持续/降级/远离限值的静默预警不打扰。
+  static Future<void> showEvents(List<WarningEvent> events,
+      {required bool sound}) async {
+    final rising = events.where((e) => !e.recovered).toList();
+    final recovered = events.where((e) => e.recovered).toList();
+    if (rising.isNotEmpty) {
+      await showWarnings(rising.map((e) => e.item).toList(), sound: sound);
+    }
+    if (recovered.isNotEmpty) {
+      // 恢复提醒：静默渠道，只展示不响铃
+      await showWarnings(recovered.map((e) => e.item).toList(), sound: false);
+    }
+  }
 }

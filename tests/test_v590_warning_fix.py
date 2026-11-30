@@ -77,7 +77,8 @@ class TestRealtimeWarningTriggers(unittest.TestCase):
     THRESHOLDS = {'氨氮': 12.0}
 
     def test_overrun_with_realtime_param_name(self):
-        """「氨氮(mg/L)」15.0 须触发橙色（修复前参数名不匹配 → 零预警）"""
+        """「氨氮(mg/L)」15.0（限值12，超幅25%>20%）须触发红色；
+        v5.93 起新分级：超标按幅度分橙/红，轻微超标不再漏报"""
         ws = _ws()
         ws.check_and_alert(_data([
             {'name': '氨氮(mg/L)', 'code': '311', 'value': 15.0},
@@ -85,8 +86,34 @@ class TestRealtimeWarningTriggers(unittest.TestCase):
         self.assertEqual(len(ws._last_realtime_details), 1)
         d = ws._last_realtime_details[0]
         self.assertEqual(d['param'], '氨氮')
-        self.assertEqual(d['level'], '橙色预警')
+        self.assertEqual(d['level'], '红色预警')
         self.assertEqual(d['type'], 'realtime')
+
+    def test_mild_overrun_is_orange(self):
+        """v5.93：超幅 ≤20% 为橙色（旧版超幅<10%竟返回正常，轻微超标漏报）"""
+        ws = _ws()
+        ws.check_and_alert(_data([
+            {'name': '氨氮(mg/L)', 'code': '311', 'value': 13.5},  # 超幅12.5%
+        ]), self.THRESHOLDS)
+        self.assertEqual(len(ws._last_realtime_details), 1)
+        self.assertEqual(ws._last_realtime_details[0]['level'], '橙色预警')
+
+    def test_near_limit_is_yellow(self):
+        """v5.93：未超限但距限值 ≤5%（11.6/12）→ 黄色关注"""
+        ws = _ws()
+        ws.check_and_alert(_data([
+            {'name': '氨氮(mg/L)', 'code': '311', 'value': 11.6},
+        ]), self.THRESHOLDS)
+        self.assertEqual(len(ws._last_realtime_details), 1)
+        self.assertEqual(ws._last_realtime_details[0]['level'], '黄色预警')
+
+    def test_far_from_limit_silent(self):
+        """v5.93：远离限值（距限值>5%）不产生任何预警"""
+        ws = _ws()
+        ws.check_and_alert(_data([
+            {'name': '氨氮(mg/L)', 'code': '311', 'value': 9.0},  # 距限值25%
+        ]), self.THRESHOLDS)
+        self.assertEqual(ws._last_realtime_details, [])
 
     def test_rapid_rise_with_realtime_param_name(self):
         """3.01 → 8.9（196%）须触发急剧上升黄色（修复前零预警）"""

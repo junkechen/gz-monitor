@@ -25,6 +25,36 @@ String formatWarningsText(List<WarningItem> items) {
   return lines.join('\n\n');
 }
 
+/// v1.6.0 事件排版：升级在前、恢复摘要在后，合并一条消息减少打扰
+String formatEventsText(List<WarningEvent> events) {
+  final rising = events.where((e) => !e.recovered).toList();
+  final recovered = events.where((e) => e.recovered).toList();
+  final lines = <String>[];
+  for (final e in rising.take(8)) {
+    final w = e.item;
+    final ent = w.entName.isNotEmpty ? w.entName : '未知企业';
+    lines.add('【${kLevelNames[e.level]}·${w.type.label}】$ent ${w.subname}\n'
+        '${w.param}：${w.value}（${w.detail}）\n'
+        '${w.time.hour.toString().padLeft(2, '0')}:'
+        '${w.time.minute.toString().padLeft(2, '0')}');
+  }
+  if (rising.length > 8) {
+    lines.add('……另有 ${rising.length - 8} 条，请打开 APP 查看');
+  }
+  if (recovered.isNotEmpty) {
+    if (lines.isNotEmpty) lines.add('────────────');
+    for (final e in recovered.take(8)) {
+      final w = e.item;
+      lines.add('✅ ${w.entName} ${w.subname} ${w.param} 已恢复正常'
+          '（当前 ${w.value}）');
+    }
+    if (recovered.length > 8) {
+      lines.add('……另有 ${recovered.length - 8} 项恢复正常');
+    }
+  }
+  return lines.join('\n\n');
+}
+
 class PushService {
   /// 发送预警推送。null=成功或未启用；非 null=错误信息（不阻断本地预警）。
   static Future<String?> send(WarnConfig cfg, List<WarningItem> items) async {
@@ -32,6 +62,24 @@ class PushService {
     if (!cfg.pushReady) return '推送未配置 token/key';
     final title = 'GZ安环预警 ${items.length} 条';
     final content = formatWarningsText(items);
+    return _send(cfg, title, content);
+  }
+
+  /// v1.6.0：按事件发送（升级+恢复合并一条）。空事件直接跳过。
+  static Future<String?> sendEvents(
+      WarnConfig cfg, List<WarningEvent> events) async {
+    if (!cfg.pushOn || events.isEmpty) return null;
+    if (!cfg.pushReady) return '推送未配置 token/key';
+    final rising = events.where((e) => !e.recovered).toList();
+    final recovered = events.where((e) => e.recovered).toList();
+    final title = rising.isNotEmpty
+        ? 'GZ安环预警 ${rising.length} 条'
+        : 'GZ安环 · ${recovered.length} 项指标已恢复';
+    return _send(cfg, title, formatEventsText(events));
+  }
+
+  static Future<String?> _send(
+      WarnConfig cfg, String title, String content) async {
     try {
       if (cfg.pushChannel == 'pushplus') {
         return await _pushplus(cfg, title, content);
