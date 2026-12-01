@@ -201,6 +201,30 @@ def _atexit_clean_exit():
 atexit.register(_atexit_clean_exit)
 
 
+# ── v5.96：窗口化 exe 的 stdout/stderr 安全兜底 ─────────────────────────────
+# console=False 打包时，stdout/stderr 可能连接已失效的句柄/管道，退出期
+# StreamHandler 清理曾触发 UNRAISABLE（OSError Errno 22 on <stdout>）。
+# 换成永不抛错的哑流，杜绝这类 shutdown 期噪声与潜在连锁异常。
+class _SilentStream:
+    encoding = 'utf-8'
+
+    def write(self, *_args, **_kwargs):
+        return 0
+
+    def flush(self):
+        return None
+
+    def isatty(self):
+        return False
+
+
+if getattr(sys, 'frozen', False):
+    if not isinstance(sys.stdout, _SilentStream):
+        sys.stdout = _SilentStream()
+    if not isinstance(sys.stderr, _SilentStream):
+        sys.stderr = _SilentStream()
+
+
 # ── Windows 原生崩溃兜底：通过 ctypes 接管 SEH，落盘 .dmp ─────────────────────
 # 关键能力：当 matplotlib/PyQt5 的 C 层段错误（如 Win7 QImage blit 越界）直接
 # 把进程杀掉时，Python 的 sys.excepthook 根本来不及触发；只有 SEH + MiniDump
@@ -756,6 +780,22 @@ def main():
     app.setStyle('Fusion')
     app.setFont(QFont("Microsoft YaHei", 9))
     app.setPalette(_dark_palette())
+
+    # v5.96 关键修复：托盘后台应用的静默退出缺陷。
+    # Qt 默认 quitOnLastWindowClosed=True——主窗口藏进托盘后处于「不可见」，
+    # 此时最后一个可见窗口（任意对话框/引导窗）被关闭，整个进程就静默退出，
+    # 后台监测无声消失（用户感知为「闪退」）。后台软件只允许经托盘菜单退出。
+    app.setQuitOnLastWindowClosed(False)
+
+    def _on_last_window_closed():
+        _write_crash_log(
+            'EXIT_WATCH',
+            'last visible window closed — v5.96 guard keeps app alive in tray\n')
+
+    try:
+        app.lastWindowClosed.connect(_on_last_window_closed)
+    except Exception:
+        pass
 
     # 启动后立即记录 Win7 环境诊断（必须在 QApplication 创建后调用）
     _log_win7_diagnostics()

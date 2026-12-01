@@ -8985,18 +8985,44 @@ class MainWindow(QMainWindow):
         self.close()
 
     def closeEvent(self, event):
-        """关闭事件：有托盘时最小化到后台，托盘菜单可真正退出。"""
+        """关闭事件：有托盘时最小化到后台，托盘菜单可真正退出。
+
+        v5.96 修复后台静默退出：退出仅允许托盘菜单「退出程序」(_force_exit)。
+        旧版在 _tray 不可见/缺失时直接接受关闭，叠加 QApplication 默认
+        quitOnLastWindowClosed → 后台监测静默消失（用户感知为「闪退」，
+        crash.log 只有 CLEAN_EXIT 无任何错误）。每条路径写 EXIT_REASON 取证。
+        """
+        from main import _write_crash_log
         self._stop_pred_workers()
         self.warning_system.stop_alert()
-        if self._tray is not None and self._tray.isVisible() and not self._force_exit:
+
+        if self._force_exit:
+            _write_crash_log('EXIT_REASON', 'user quit via tray menu\n')
+            if self._tray is not None:
+                self._tray.hide()
+            event.accept()
+            return
+
+        if self._tray is None:
+            try:
+                self._init_tray()   # 托盘缺失时尝试重建一次
+            except Exception:
+                self._tray = None
+
+        if self._tray is not None:
+            if not self._tray.isVisible():
+                self._tray.show()
             self.hide()
-            self._tray.showMessage(
-                'GZ安环监测', '已最小化到托盘，仍在后台监测预警',
-                QSystemTrayIcon.Information, 3000)
+            try:
+                self._tray.showMessage(
+                    'GZ安环监测', '已最小化到托盘，仍在后台监测预警',
+                    QSystemTrayIcon.Information, 3000)
+            except Exception:
+                pass
             event.ignore()
             return
-        if self._tray is not None:
-            self._tray.hide()
+
+        _write_crash_log('EXIT_REASON', 'window closed but tray unavailable\n')
         event.accept()
 
     def _show_warning_history(self):
