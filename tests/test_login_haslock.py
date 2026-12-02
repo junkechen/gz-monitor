@@ -17,10 +17,16 @@ from multi_account_api import GZApiClient, GZMultiAccountClient
 
 
 def _reset_caches(tmpdir):
-    """把会话缓存文件指到临时目录，避免污染真实数据"""
-    path = os.path.join(tmpdir, 'gz_sessions.json')
-    multi_account_api._session_cache_path = lambda: path
-    return path
+    """把会话缓存/密码错误黑名单/登录失败计数文件指到临时目录，避免污染真实数据
+
+    v5.97: login_all 现在会写登录失败计数（gz_login_failures.json），
+    haslock 场景的假失败若不隔离，会累积到真实文件并让后续测试/真实
+    运行把该账号判为「达上限停登」。
+    """
+    multi_account_api._session_cache_path = lambda: os.path.join(tmpdir, 'gz_sessions.json')
+    multi_account_api._bad_pwd_path = lambda: os.path.join(tmpdir, 'gz_bad_pwd.json')
+    multi_account_api._login_failure_path = lambda: os.path.join(tmpdir, 'gz_login_failures.json')
+    return os.path.join(tmpdir, 'gz_sessions.json')
 
 
 class TestLoginHaslock(unittest.TestCase):

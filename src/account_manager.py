@@ -23,15 +23,35 @@ def get_config_path():
 
 
 def load_accounts() -> list:
-    """加载账户列表（优先读取本地配置，否则用内置）"""
+    """加载账户列表（优先读取本地配置；仅文件不存在时用内置账户）。
+
+    v5.97: 本地配置存在但损坏时不再回退到内置账户——内置列表里可能含有
+    已被用户删除的公司及其旧密码，回退会让已删账户「复活」并以失效凭据
+    反复登录，导致账户被服务端锁定。损坏文件先备份后返回空列表，原始
+    文件保留在原位（下次启动同样返回空列表），用户修复或重建配置后恢复。
+    """
     path = get_config_path()
     if os.path.exists(path):
         try:
             with open(path, 'r', encoding='utf-8') as f:
                 data = json.load(f)
-                return data.get('accounts', list(BUILTIN_ACCOUNTS))
+                accounts = data.get('accounts') if isinstance(data, dict) else None
+                if isinstance(accounts, list):
+                    return accounts
         except Exception:
             pass
+        # 配置损坏（JSON 解析失败 / accounts 缺失或类型异常）：
+        try:
+            import shutil as _sh
+            import time as _t
+            backup = path + '.corrupt-' + _t.strftime('%Y%m%d%H%M%S')
+            _sh.copyfile(path, backup)
+            print(f">>> [v5.97] 账户配置损坏，已备份到 {backup}；"
+                  f"本次启动账户列表为空（不回退内置账户，防已删账户复活），"
+                  f"请修复或重新添加账户")
+        except Exception:
+            pass
+        return []
     return list(BUILTIN_ACCOUNTS)
 
 

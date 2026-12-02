@@ -232,15 +232,13 @@ class DataAnalysisWindow(QMainWindow):
             self.stats_display.setText(f"企业 {enterprise} 未找到客户端")
             return
 
-        # 检查登录状态，未登录则自动重新登录
+        # v5.97: 未登录不再自动尝试登录——此处拿不到账号密码（原 client.login()
+        # 无参调用必然抛 TypeError），且以无效凭据反复自动登录会导致账户被
+        # 服务端锁定。引导用户走正规重新登录流程。
         if not client.logged_in:
-            print(f"正在尝试重新登录 {enterprise}...")
-            login_result = client.login()
-            if login_result['success']:
-                print(f"{enterprise} 重新登录成功")
-            else:
-                self.stats_display.setText(f"企业 {enterprise} 未登录且登录失败")
-                return
+            self.stats_display.setText(
+                f"企业 {enterprise} 未登录，请到主菜单「文件 → 🔄 重新登录」后再试")
+            return
 
         # 获取实时数据
         try:
@@ -305,15 +303,11 @@ class DataAnalysisWindow(QMainWindow):
             self.stats_display.setText(f"企业 {enterprise} 未找到客户端")
             return
 
-        # 检查登录状态，未登录则自动重新登录
+        # v5.97: 同上——未登录不再自动尝试登录，引导走正规重新登录流程。
         if not client.logged_in:
-            print(f"正在尝试重新登录 {enterprise}...")
-            login_result = client.login()
-            if login_result['success']:
-                print(f"{enterprise} 重新登录成功")
-            else:
-                self.stats_display.setText(f"企业 {enterprise} 未登录且登录失败")
-                return
+            self.stats_display.setText(
+                f"企业 {enterprise} 未登录，请到主菜单「文件 → 🔄 重新登录」后再试")
+            return
 
         try:
             data = client.get_realtime_data()

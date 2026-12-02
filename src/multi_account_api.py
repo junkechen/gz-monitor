@@ -120,6 +120,11 @@ def is_bad_password(username: str, password: str) -> bool:
     - 记录存在且密码一致 → True（跳过登录，提示核实密码）
     """
     try:
+        # v5.97: 账号/密码为空一律视为不可信——不放行、也不清除已有黑名单。
+        # 旧逻辑中「传入密码哈希与记录不符 → 自动清除并放行」会让清空密码
+        # 的账户绕过黑名单继续发起登录，是账户被反复重试锁定的重要诱因。
+        if not username or not password:
+            return True
         cache = _load_bad_pwd()
         info = cache.get(username)
         if not isinstance(info, dict) or not info.get('pwd_hash'):
@@ -131,6 +136,74 @@ def is_bad_password(username: str, password: str) -> bool:
         return True
     except Exception:
         return False
+
+
+# ── v5.97: 登录连续失败上限（防无效凭据反复自动重试导致账户被服务端锁定）──────
+# 按账号持久化「连续登录失败次数」到 logs/gz_login_failures.json，跨重启、
+# 跨「重新登录」累计。真实网络故障（连接失败/超时）与滑块偶发失败不计数；
+# 任一次登录成功（含会话恢复）即清零；用户修改密码保存、删除账户时也会
+# 清除对应记录（见 main_window 保存/删除入口与 remove_account）。
+MAX_LOGIN_FAILURES = 5
+
+
+def _login_failure_path() -> str:
+    import os as _os
+    return _os.path.join(_get_log_dir(), 'gz_login_failures.json')
+
+
+def _load_login_failures() -> dict:
+    try:
+        with open(_login_failure_path(), 'r', encoding='utf-8') as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_login_failures(cache: dict):
+    try:
+        with open(_login_failure_path(), 'w', encoding='utf-8') as f:
+            json.dump(cache, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+
+def record_login_failure(username: str, error: str = ''):
+    """记录一次真实登录失败（密码错误/账号锁定/未知错误等），用于累计上限。"""
+    if not username:
+        return
+    try:
+        cache = _load_login_failures()
+        info = cache.get(username) if isinstance(cache.get(username), dict) else {}
+        cache[username] = {
+            'count': int(info.get('count', 0)) + 1,
+            'last_at': time.time(),
+            'last_error': (error or '')[:120],
+        }
+        _save_login_failures(cache)
+    except Exception:
+        pass
+
+
+def clear_login_failures(username: str):
+    """登录成功/用户修改凭据/删除账户时清除该账号的连续失败计数。"""
+    try:
+        cache = _load_login_failures()
+        if username in cache:
+            del cache[username]
+            _save_login_failures(cache)
+    except Exception:
+        pass
+
+
+def login_failure_count(username: str) -> int:
+    try:
+        info = _load_login_failures().get(username)
+        if isinstance(info, dict):
+            return int(info.get('count', 0))
+    except Exception:
+        pass
+    return 0
 
 
 
@@ -154,6 +227,15 @@ class GZMultiAccountClient:
         """添加账户"""
         self.accounts.append({"username": username, "password": password})
 
+    def remove_account(self, username: str):
+        """v5.97: 删除账户——同步清理账户列表、客户端实例与登录失败/
+        密码错误缓存，避免已删公司的残留凭据继续发起登录请求
+        （从根源上防止无效凭据反复重试导致账户被锁定）。"""
+        self.accounts = [a for a in self.accounts if a.get("username") != username]
+        self.clients.pop(username, None)
+        clear_login_failures(username)
+        clear_bad_password(username)
+
     def login_all(self, progress_callback=None, trail_provider=None) -> dict:
         """
         登录所有账户
@@ -174,8 +256,44 @@ class GZMultiAccountClient:
         account_map = {acc["username"]: acc["password"] for acc in self.accounts}
 
         for idx, account in enumerate(self.accounts):
-            username = account["username"]
-            password = account["password"]
+            username = account.get("username") or ""
+            password = account.get("password") or ""
+
+            # v5.97: 登录前先校验凭据存在性。账户已删除或账号/密码为空时
+            # 直接跳过，不发任何网络请求（防无效凭据反复重试导致账户锁定）。
+            if not username or not password:
+                details[username] = {
+                    "success": False,
+                    "message": "账号或密码为空，已跳过登录（请在账户管理中删除该账户，"
+                               "或在登录表格双击补全账号/密码）",
+                    "need_password_check": True,
+                    "invalid_credentials": True,
+                    "skipped": True,
+                }
+                if progress_callback:
+                    progress_callback(f"⚠ {username or '(空账号)'} 账号/密码为空，已跳过登录")
+                time.sleep(0.3)
+                continue
+
+            # v5.97: 连续失败达上限的账号停止自动登录（计数跨重启/重新登录
+            # 持久累计；修改密码保存或删除账户后自动恢复），防止无限重试。
+            _fail_n = login_failure_count(username)
+            if _fail_n >= MAX_LOGIN_FAILURES:
+                self.clients[username] = GZApiClient()
+                details[username] = {
+                    "success": False,
+                    "message": f"已连续登录失败 {_fail_n} 次，达到上限，已停止自动登录。"
+                               "请核实账号/密码：在登录表格双击「密码」列修改并保存，"
+                               "或在账户管理中删除该账户后重新添加，即可恢复",
+                    "need_password_check": True,
+                    "login_disabled": True,
+                    "skipped": True,
+                }
+                fail_count += 1
+                if progress_callback:
+                    progress_callback(f"⛔ {username} 连续失败已达上限({_fail_n}次)，停止自动登录")
+                time.sleep(0.3)
+                continue
 
             if progress_callback:
                 progress_callback(f"正在登录 {username} ({idx+1}/{total})...")
@@ -206,6 +324,8 @@ class GZMultiAccountClient:
             resumed = client.try_resume_session(username)
             if resumed:
                 result = {"success": True, "message": "会话有效，跳过登录"}
+                # v5.97: 会话有效说明账号本身正常，连续失败计数清零
+                clear_login_failures(username)
                 if progress_callback:
                     progress_callback(f"✓ {username} 会话有效，跳过登录")
             else:
@@ -218,10 +338,16 @@ class GZMultiAccountClient:
 
             if result["success"]:
                 success_count += 1
+                # v5.97: 登录成功 → 连续失败计数清零
+                clear_login_failures(username)
                 if progress_callback and not resumed:
                     progress_callback(f"✓ {username} 登录成功")
             else:
                 fail_count += 1
+                # v5.97: 累计连续失败次数（真实网络故障与滑块偶发失败除外，
+                # 避免网络抖动把正常账号误禁用）；达到上限后由下一轮跳过。
+                if not result.get('network_error') and not result.get('transient'):
+                    record_login_failure(username, result.get('message', ''))
                 if progress_callback:
                     progress_callback(f"✗ {username} 登录失败: {result['message']}")
 
@@ -578,6 +704,17 @@ class GZApiClient:
             except Exception:
                 pass
 
+        # v5.97: 凭据缺失/为空 → 不发任何网络请求直接返回（防御性兜底，
+        # 覆盖 login_all 之外的所有调用点）。
+        if not username or not password:
+            return {
+                "success": False,
+                "message": "账号或密码为空，已跳过登录（请在账户管理中删除该账户，或补全账号/密码）",
+                "need_password_check": True,
+                "invalid_credentials": True,
+                "skipped": True,
+            }
+
         # v5.68: 已知密码错误且密码未变更 → 跳过整套登录流程（含滑块校验），
         # 避免每次启动/重新登录都反复尝试并骚扰用户；只提示去核实密码。
         if is_bad_password(username, password):
@@ -684,11 +821,13 @@ class GZApiClient:
                     self._session_id = self.session.cookies.get('ASP.NET_SessionId', '')
                     self._save_session(username)  # v5.41: 持久化会话供下次复用
                     clear_bad_password(username)  # v5.68: 登录成功 → 清除密码错误记录
+                    clear_login_failures(username)  # v5.97: 登录成功 → 连续失败计数清零
                     _log("登录成功")
                     return {"success": True, "message": "登录成功"}
                 elif result_text == 'errorvalid':
                     _log("验证码错误")
-                    return {"success": False, "message": "验证码错误，请重试"}
+                    # v5.97: 滑块偶发失败属瞬时问题，不计入连续失败上限
+                    return {"success": False, "message": "验证码错误，请重试", "transient": True}
                 elif result_text == 'errorpassword':
                     _log("密码错误")
                     mark_bad_password(username, password)  # v5.68: 记录密码错误，避免反复重试
@@ -726,11 +865,12 @@ class GZApiClient:
             except requests.exceptions.ConnectionError:
                 _log(f"网络连接失败 (重试{_retry+1}/{MAX_LOGIN_RETRY})")
                 if _retry >= MAX_LOGIN_RETRY - 1:
-                    return {"success": False, "message": "网络连接失败，请检查网络"}
+                    # v5.97: network_error 标记 → 不计入连续失败上限
+                    return {"success": False, "message": "网络连接失败，请检查网络", "network_error": True}
             except requests.exceptions.Timeout:
                 _log(f"连接超时 (重试{_retry+1}/{MAX_LOGIN_RETRY})")
                 if _retry >= MAX_LOGIN_RETRY - 1:
-                    return {"success": False, "message": "连接超时，请检查网络"}
+                    return {"success": False, "message": "连接超时，请检查网络", "network_error": True}
             except Exception as e:
                 _log(f"登录异常: {str(e)[:100]} (重试{_retry+1}/{MAX_LOGIN_RETRY})")
                 if _retry >= MAX_LOGIN_RETRY - 1:

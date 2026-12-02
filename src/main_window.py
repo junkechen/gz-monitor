@@ -1563,17 +1563,46 @@ class LoginDialog(QDialog):
         pass
 
     def _save_account_edits(self):
-        """把表格中编辑过的企业名称/密码写回本地配置（登录前可修改）。"""
+        """把表格中编辑过的企业名称/密码写回本地配置（登录前可修改）。
+
+        v5.97: 企业名称与密码同时清空 → 视为删除该账户并清理其登录
+        失败/密码错误缓存，不再保留「旧名称+空密码」的僵尸账户反复发起
+        无效登录；修改密码或企业名称时同样清除旧缓存，允许新凭据立即重试。
+        """
         from account_manager import save_accounts
+        from multi_account_api import clear_login_failures, clear_bad_password
+        removed_names = []
+        cred_changed_names = []
         for row in range(self.account_list_widget.rowCount()):
             name_item = self.account_list_widget.item(row, 0)
             pwd_item = self.account_list_widget.item(row, 1)
             if row < len(self.accounts):
                 new_name = (name_item.text().strip() if name_item else "")
                 new_pwd = (pwd_item.text() if pwd_item else "")
+                old_name = self.accounts[row].get('name', '')
+                old_pwd = self.accounts[row].get('password', '')
+                if not new_name and not new_pwd:
+                    # 名称+密码都清空 → 用户意图是删除该账户（v5.97）
+                    removed_names.append(old_name)
+                    continue
+                if new_name and new_name != old_name:
+                    # 改名：旧名下的失败计数/密码错误黑名单一并清理
+                    clear_login_failures(old_name)
+                    clear_bad_password(old_name)
                 if new_name:
                     self.accounts[row]['name'] = new_name
+                if new_pwd != old_pwd:
+                    cred_changed_names.append(self.accounts[row].get('name', ''))
                 self.accounts[row]['password'] = new_pwd
+        for _rn in removed_names:
+            self.accounts[:] = [a for a in self.accounts if a.get('name') != _rn]
+            clear_login_failures(_rn)
+            clear_bad_password(_rn)
+            print(f">>> [v5.97] 表格中已删除账户并清理登录缓存: {_rn}")
+        for _cn in cred_changed_names:
+            if _cn:
+                clear_login_failures(_cn)
+                clear_bad_password(_cn)
         if save_accounts(self.accounts):
             QMessageBox.information(self, "已保存",
                                     "账号名称/密码已保存到本地配置，\n"
@@ -1683,8 +1712,17 @@ class LoginDialog(QDialog):
             return
 
         # 显示管理对话框
+        # v5.97: 先记录删除前的公司名单，对话框关闭后对比找出被删除的公司，
+        # 同步清理其登录失败/密码错误缓存，从根源上避免残留凭据继续登录。
+        from multi_account_api import clear_login_failures, clear_bad_password
+        _names_before = {a.get('name') for a in self.accounts}
         dialog = AccountManageDialog(self.accounts, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
+            for _name in (_names_before - {a.get('name') for a in self.accounts}):
+                if _name:
+                    clear_login_failures(_name)
+                    clear_bad_password(_name)
+                    print(f">>> [v5.97] 已删除账户并清理登录缓存: {_name}")
             save_accounts(self.accounts)
             self.account_combo.clear()
             self.account_combo.addItems([a['name'] for a in self.accounts])
@@ -8643,6 +8681,15 @@ class MainWindow(QMainWindow):
 
             # 更新密码
             accounts[account_idx]['password'] = new_pwd
+            # v5.97: 密码已变更 → 清除该账户的登录失败计数/密码错误黑名单，
+            # 允许新密码立即重新登录（旧缓存在下次登录时会因哈希不符自动失效，
+            # 这里显式清理让状态立即可见）。
+            try:
+                from multi_account_api import clear_login_failures, clear_bad_password
+                clear_login_failures(accounts[account_idx].get('name', ''))
+                clear_bad_password(accounts[account_idx].get('name', ''))
+            except Exception:
+                pass
             if save_accounts(accounts):
                 QMessageBox.information(self, "成功", "密码修改成功！")
             else:

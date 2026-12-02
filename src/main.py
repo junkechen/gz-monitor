@@ -836,9 +836,13 @@ def main():
             multi_client = GZMultiAccountClient()
             from account_manager import load_accounts as _load_accounts
             _cfg_accounts = _load_accounts()
+            # v5.97: 账号/密码为空的无效账户直接跳过，不进入登录列表（记日志提示）
             for account in _cfg_accounts:
+                if not account.get('name') or not account.get('password'):
+                    print(f">>> [v5.97] 跳过无效账户（账号/密码为空）: {account.get('name', '(未命名)')}")
+                    continue
                 multi_client.add_account(account['name'], account['password'])
-            print(f">>> 已添加 {len(_cfg_accounts)} 个账户（来自本地配置）")
+            print(f">>> 已添加 {len(multi_client.accounts)} 个账户（来自本地配置）")
 
             # 登录所有账户（v5.38: 后台线程执行，不阻塞主线程）
             _login_dialog.login_btn.setEnabled(False)
@@ -867,7 +871,9 @@ def main():
                 )
                 _result_msg = result.get('message', '')
                 if _has_locked:
-                    _result_msg = _result_msg + "冠洲、鼎鑫等账号因服务端锁定未登录，将在稍后自动重试"
+                    # v5.97: 修正误导文案——haslock 已在等待90秒后重试一次且仍锁即停止，
+                    # 不存在"稍后自动重试"；继续自动重试只会延长服务端锁定。
+                    _result_msg = _result_msg + "部分账号因服务端锁定未登录，已停止自动重试。请到网页端登录一次该账号解锁后，再点击「重新登录」"
 
                 # v5.68: 汇总「密码错误需核实」的账号，单独提示用户去修改，
                 # 避免散落在进度里被忽略（这些账号本次已跳过登录，不再反复尝试）。
@@ -880,6 +886,31 @@ def main():
                         _result_msg
                         + " 以下账号密码错误，请核实后在登录界面前双击「密码」列修改后重试："
                         + "、".join(_bad_pwd_names)
+                    )
+
+                # v5.97: 汇总「凭据为空已跳过」与「连续失败达上限已停登」的账号，
+                # 明确告知用户原因与恢复方法，替代无声的反复重试。
+                _invalid_names = [
+                    _iu for _iu, _ires in result.get('details', {}).items()
+                    if _ires.get('invalid_credentials')
+                ]
+                if _invalid_names:
+                    _result_msg = (
+                        _result_msg
+                        + " 以下账户账号/密码为空，已跳过登录（请在登录表格双击补全，或在账户管理中删除）："
+                        + "、".join(_invalid_names)
+                    )
+                _disabled_names = [
+                    _du for _du, _dres in result.get('details', {}).items()
+                    if _dres.get('login_disabled')
+                ]
+                if _disabled_names:
+                    from multi_account_api import MAX_LOGIN_FAILURES as _MAX_FAILS
+                    _result_msg = (
+                        _result_msg
+                        + f" 以下账户连续登录失败达上限({_MAX_FAILS}次)，已停止自动登录"
+                          "（修改密码保存后自动恢复）："
+                        + "、".join(_disabled_names)
                     )
 
                 if result.get('success'):
